@@ -17,8 +17,11 @@ export function toMinor(text: string): number | null {
 
 const ZONE_SHORT: Record<string, string> = { CST: 'CT', CDT: 'CT', EST: 'ET', EDT: 'ET', MST: 'MT', MDT: 'MT', PST: 'PT', PDT: 'PT', AKST: 'AKT', AKDT: 'AKT', HST: 'HT' }
 
-function zoneName(date: Date, timeZone: string) {
-  const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'short' }).formatToParts(date).find((p) => p.type === 'timeZoneName')?.value ?? ''
+// Written as `timeZone: zone`, never the `{ timeZone }` shorthand: the production minifier inlines this
+// helper into dateTime() and leaves the shorthand naming a variable that no longer exists, which made
+// every storefront page that prints a time fail with "timeZone is not defined" (built pages only).
+function zoneName(date: Date, zone: string) {
+  const part = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' }).formatToParts(date).find((p) => p.type === 'timeZoneName')?.value ?? ''
   return ZONE_SHORT[part] ?? part
 }
 
