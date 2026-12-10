@@ -102,7 +102,7 @@ test('settings say plainly whether email is set up, without the password, and no
       assert.equal(out.errors, undefined)
       return out.data.serviceStatus
     }
-    await ctx.prisma.storeSettings.update({ where: { id: 1 }, data: { smtpHost: null, smtpPassword: null } })
+    await ctx.prisma.storeSettings.update({ where: { id: 1 }, data: { smtpHost: '', smtpPassword: '' } })
     let s = await read()
     assert.equal(s.email.configured, false)
     assert.deepEqual(s.email.missing, ['host'])
