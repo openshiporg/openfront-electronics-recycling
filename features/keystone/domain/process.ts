@@ -4,6 +4,7 @@ import { sanitizationAllowsSale, sanitizationStatusFromRecords } from '../lib/ru
 import { afterCommit, asDownload, decodeUpload, getSettings, notify, organizationUsers, siteBase, storeFile, storeUpload, type FileInput } from '../lib/services'
 import { readWorkbook, writeWorkbook, XLSX_MIME } from '../lib/spreadsheet'
 import { renderPdf } from '../lib/pdf'
+import { dayText, localDate, momentText } from '../lib/rules/time'
 
 // Audit bench, sanitisation, dispositions, holds, certificates, downstream (§3.5).
 
@@ -284,12 +285,12 @@ async function certificatePdf(tx: Tx, cert: any, context?: Pick<Ctx, 'req' | 'se
   const base = await siteBase(tx, context)
   const blocks: any[] = [
     { kind: 'title', text: cert.type === 'data_destruction' ? 'Certificate of Data Destruction' : 'Certificate of Recycling' },
-    { kind: 'pairs', pairs: [['Certificate', cert.certificateNumber], ['Verification code', cert.verificationCode], ['Verify at', `${base}/verify/${cert.verificationCode}`], ['Issued', new Date(cert.issuedAt).toUTCString()], ['Client', s.client.name], ['Job', s.job.jobNumber], ['Collected', s.job.collectedAt ? new Date(s.job.collectedAt).toDateString() : '-'], ['Facility', s.facility ?? '-']] },
+    { kind: 'pairs', pairs: [['Certificate', cert.certificateNumber], ['Verification code', cert.verificationCode], ['Verify at', `${base}/verify/${cert.verificationCode}`], ['Issued', momentText(cert.issuedAt, settings.timezone)], ['Client', s.client.name], ['Job', s.job.jobNumber], ['Collected', s.job.collectedAt ? dayText(s.job.collectedAt, settings.timezone) : '-'], ['Facility', s.facility ?? '-']] },
   ]
   if (cert.replacesNumber) blocks.push({ kind: 'text', text: `This certificate replaces ${cert.replacesNumber}, which was revoked.` })
   if (cert.type === 'data_destruction') {
     blocks.push({ kind: 'text', text: `${settings.legalName || settings.businessName} certifies that the data-bearing devices listed below, received from the client named above under chain of custody, were sanitised according to NIST SP 800-88 Rev. 1 as recorded.` })
-    blocks.push({ kind: 'table', headers: ['Asset', 'Type', 'Manufacturer / model', 'Serial', 'Method', 'Technique', 'Result', 'Date'], widths: [1.1, 1, 2, 1.6, 0.8, 1, 0.8, 1], rows: s.assets.map((a: any) => [a.assetNumber, a.category, `${a.manufacturer} ${a.model}`.trim(), a.serialNumber, a.method, a.technique, a.result, a.completedAt ? a.completedAt.slice(0, 10) : '']) })
+    blocks.push({ kind: 'table', headers: ['Asset', 'Type', 'Manufacturer / model', 'Serial', 'Method', 'Technique', 'Result', 'Date'], widths: [1.1, 1, 2, 1.6, 0.8, 1, 0.8, 1], rows: s.assets.map((a: any) => [a.assetNumber, a.category, `${a.manufacturer} ${a.model}`.trim(), a.serialNumber, a.method, a.technique, a.result, a.completedAt ? localDate(a.completedAt, settings.timezone) : '']) })
     blocks.push({ kind: 'pairs', pairs: [['Devices', String(s.assets.length)], ['Destroyed', String(s.assets.filter((a: any) => a.method === 'destroy').length)], ['Purged or cleared', String(s.assets.filter((a: any) => a.method !== 'destroy').length)]] })
   } else {
     blocks.push({ kind: 'text', text: `${settings.legalName || settings.businessName} certifies that the electronic equipment received from the client named above was reused, resold or recycled responsibly, and that no material was sent to landfill or to a vendor not approved for it.` })

@@ -10,7 +10,7 @@ import { createLotFromAssets, publishSaleEvent, placeBid, advanceLotClock, award
 import { recordOfflinePayment } from './money'
 import { buildSettlement, submitSettlementForReview, publishSettlement, rerenderSettlement } from './settlements'
 import { rerenderCertificate } from './process'
-import { addBusinessDays } from '../lib/rules/time'
+import { addBusinessDays, dayText } from '../lib/rules/time'
 import { StarterTimeline, applyTimeline, storyClock } from './starterTimeline'
 
 // §4.11 "full" template: working records for a recycler that wants to see every
@@ -535,7 +535,7 @@ export async function seedStarterRecords(context: Ctx, options: { password?: str
     await prisma.invoice.update({ where: { id: inv.id }, data: { dueAt, updatedAt: inv.updatedAt } })
     await prisma.order.update({ where: { id: order.id }, data: { updatedAt: order.updatedAt, paymentDueAt: dueAt, ...(order.readyAt ? { removalDueAt: addBusinessDays(new Date(order.readyAt), settings.removalBusinessDays, tz) } : {}) } })
     for (const n of await prisma.notification.findMany({ where: { type: 'lot_won', link: { endsWith: award.invoiceNumber } } })) {
-      await prisma.notification.update({ where: { id: n.id }, data: { body: n.body.replace(/is due .*\.$/, `is due ${dueAt.toDateString()}.`) } })
+      await prisma.notification.update({ where: { id: n.id }, data: { body: n.body.replace(/is due .*\.$/, `is due ${dayText(dueAt, tz)}.`) } })
     }
   }
   // The statement prints its publish date; draw it again with the date it now has.

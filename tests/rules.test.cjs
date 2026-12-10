@@ -265,6 +265,16 @@ test('business days skip weekends', () => {
   assert.equal(time.addBusinessDays(friday, 3).toISOString().slice(0, 10), '2026-11-25')
 })
 
+test('dates on certificates, invoices and notices are the day in the store time zone, not the server one', () => {
+  // 03:18 UTC on 10 Dec is still the evening of 9 Dec in Milwaukee.
+  const collected = new Date('2026-12-10T03:18:00Z')
+  assert.equal(time.dayText(collected, 'America/Chicago'), 'Wed, Dec 9, 2026')
+  assert.equal(time.localDate(collected, 'America/Chicago'), '2026-12-09')
+  assert.equal(time.momentText(collected, 'America/Chicago'), 'Wed, Dec 9, 2026, 9:18 PM CST')
+  assert.equal(time.dayText(collected, 'Asia/Karachi'), 'Thu, Dec 10, 2026')
+  assert.equal(time.momentText(new Date('2026-07-01T15:00:00Z'), 'America/Chicago'), 'Wed, Jul 1, 2026, 10:00 AM CDT')
+})
+
 test('password reset link: buyers and clients go to the storefront page, staff to the dashboard', () => {
   const { passwordResetUrl } = load('features/keystone/lib/mail.ts')
   assert.equal(passwordResetUrl('https://riverbend-itad.com/', 'buyer', 'a b', 'ops+northgate@riverbend-itad.com'), 'https://riverbend-itad.com/reset-password?token=a%20b&email=ops%2Bnorthgate%40riverbend-itad.com')

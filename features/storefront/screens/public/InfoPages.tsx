@@ -168,7 +168,9 @@ export async function ApplyPage() {
 export async function VerifyPage({ params }: { params?: Promise<{ code?: string }> }) {
   const code = params ? decodeURIComponent((await params).code || '') : ''
   const clean = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
-  const result = clean ? await verifyCertificate(clean) : null
+  const [result, store] = await Promise.all([clean ? verifyCertificate(clean) : null, getStore()])
+  // A certificate is dated by the day at the facility that issued it, not the day in UTC.
+  const zone = (store.ok && store.data?.timezone) || 'America/Chicago'
   const cert = result && result.ok ? result.data : null
   return (
     <>
@@ -185,12 +187,12 @@ export async function VerifyPage({ params }: { params?: Promise<{ code?: string 
                   <h2 id="cert-title">{cert.certificateNumber}</h2>
                   <StatusPill status={cert.status === 'revoked' ? 'revoked' : 'valid'} text={cert.status === 'revoked' ? 'Revoked' : 'Genuine and valid'} />
                 </div>
-                {cert.status === 'revoked' ? <p style={{ marginBottom: 12, color: 'var(--ar-red)' }}>Revoked {date(cert.revokedAt, 'UTC')}{cert.revokedReason ? `: ${cert.revokedReason}` : ''}.{cert.replacedBy ? ` Replaced by ${cert.replacedBy}.` : ''}</p> : null}
+                {cert.status === 'revoked' ? <p style={{ marginBottom: 12, color: 'var(--ar-red)' }}>Revoked {date(cert.revokedAt, zone)}{cert.revokedReason ? `: ${String(cert.revokedReason).replace(/[.\s]+$/, '')}` : ''}.{cert.replacedBy?.verificationCode ? <> Replaced by <Link className="ar-textlink" href={`/verify/${cert.replacedBy.verificationCode}`}>{cert.replacedBy.certificateNumber}</Link>.</> : null}</p> : null}
                 <dl className="ar-dl">
                   <dt>Type</dt><dd>{label(cert.type)}</dd>
                   <dt>Issued to</dt><dd>{cert.clientName}</dd>
                   <dt>Job</dt><dd>{cert.jobNumber}</dd>
-                  <dt>Issued</dt><dd>{date(cert.issuedAt, 'UTC')}</dd>
+                  <dt>Issued</dt><dd>{date(cert.issuedAt, zone)}</dd>
                   {cert.deviceCount ? <><dt>Devices</dt><dd>{cert.deviceCount}</dd></> : null}
                   {cert.totalWeight ? <><dt>Weight</dt><dd>{cert.totalWeight}</dd></> : null}
                   <dt>Processed at</dt><dd>{cert.facility}</dd>

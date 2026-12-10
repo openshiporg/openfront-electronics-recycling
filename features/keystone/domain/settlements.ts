@@ -2,6 +2,7 @@ import { audit, fail, inTransaction, lockRow, nextNumber, str, type Ctx, type Tx
 import { formatMinor, settlementTotals } from '../lib/rules/money'
 import { renderPdf } from '../lib/pdf'
 import { afterCommit, getSettings, moneyText, notify, organizationUsers, storeFile } from '../lib/services'
+import { dayText } from '../lib/rules/time'
 import { createInvoice } from './money'
 
 // Client settlement (§3.6): draft -> in_review -> published -> disputed -> paid -> closed.
@@ -101,7 +102,7 @@ async function settlementPdf(tx: Tx, s: any) {
     footer: `${settings.businessName} · ${settings.supportEmail}`,
     blocks: [
       { kind: 'title', text: 'Settlement statement' },
-      { kind: 'pairs', pairs: [['Statement', s.settlementNumber], ['Client', org.legalName || org.name], ['Job', job?.jobNumber ?? ''], ['Pricing', (job?.pricingModel ?? '').replace(/_/g, ' ')], ['Published', s.publishedAt ? new Date(s.publishedAt).toDateString() : 'Draft']] },
+      { kind: 'pairs', pairs: [['Statement', s.settlementNumber], ['Client', org.legalName || org.name], ['Job', job?.jobNumber ?? ''], ['Pricing', (job?.pricingModel ?? '').replace(/_/g, ' ')], ['Published', s.publishedAt ? dayText(s.publishedAt, settings.timezone) : 'Draft']] },
       { kind: 'table', headers: ['Description', 'Kind', 'Gross', 'Share', 'To client'], widths: [4, 1.3, 1.2, 0.8, 1.2], align: ['left', 'left', 'right', 'right', 'right'], rows: lines.map((l: any) => [l.description, l.kind.replace(/_/g, ' '), formatMinor(l.grossMinor, cur), l.kind === 'service_fee' ? '' : `${(l.clientShareBps / 100).toFixed(0)}%`, l.kind === 'service_fee' ? `-${formatMinor(l.grossMinor, cur)}` : formatMinor(l.clientAmountMinor, cur)]) },
       { kind: 'totals', pairs: [['Service fees', `-${formatMinor(s.feesTotalMinor, cur)}`], ['Client share', formatMinor(s.clientShareTotalMinor, cur)], [s.netMinor >= 0 ? 'We owe you' : 'You owe us', formatMinor(Math.abs(s.netMinor), cur)]] },
       ...(s.disputeNote ? [{ kind: 'text' as const, text: `Dispute recorded: ${s.disputeNote}` }] : []),

@@ -2,6 +2,7 @@ import { fail, requireClient, str, type Ctx, type Tx } from '../lib/core'
 import { formatMinor } from '../lib/rules/money'
 import { renderPdf } from '../lib/pdf'
 import { asDownload, getSettings, readFileBytes } from '../lib/services'
+import { dayText } from '../lib/rules/time'
 import { invoiceForCaller } from './money'
 import { orderForBuyer } from './orders'
 import { settlementPdf } from './settlements'
@@ -18,7 +19,7 @@ export async function invoicePdf(db: Tx, invoiceId: string) {
   const balance = Math.max(0, inv.totalMinor - inv.paidMinor)
   const blocks: any[] = [
     { kind: 'title', text: inv.status === 'void' ? 'Invoice (void)' : 'Invoice' },
-    { kind: 'pairs', pairs: [['Invoice', inv.invoiceNumber], ['Issued', inv.issuedAt ? new Date(inv.issuedAt).toDateString() : ''], ['Due', inv.dueAt ? new Date(inv.dueAt).toDateString() : 'On receipt'], ...(inv.order ? [['Order', inv.order.orderNumber]] : []), ...(inv.job ? [['Job', inv.job.jobNumber]] : []), ['Status', inv.status.replace(/_/g, ' ')]] },
+    { kind: 'pairs', pairs: [['Invoice', inv.invoiceNumber], ['Issued', inv.issuedAt ? dayText(inv.issuedAt, settings.timezone) : ''], ['Due', inv.dueAt ? dayText(inv.dueAt, settings.timezone) : 'On receipt'], ...(inv.order ? [['Order', inv.order.orderNumber]] : []), ...(inv.job ? [['Job', inv.job.jobNumber]] : []), ['Status', inv.status.replace(/_/g, ' ')]] },
     { kind: 'subtitle', text: 'Bill to' },
     { kind: 'text', text: [b.legalName, b.addressLine1, b.addressLine2, [b.city, b.region, b.postalCode].filter(Boolean).join(' '), b.countryCode, b.taxId ? `Tax ID ${b.taxId}` : ''].filter(Boolean).join('\n') },
     { kind: 'table', headers: ['Description', 'Qty', 'Unit', 'Amount'], widths: [5, 0.8, 1.3, 1.3], align: ['left', 'right', 'right', 'right'], rows: inv.lines.map((l: any) => [l.description, String(Number(l.quantity)), formatMinor(l.unitPriceMinor, cur), formatMinor(l.totalMinor, cur)]) },

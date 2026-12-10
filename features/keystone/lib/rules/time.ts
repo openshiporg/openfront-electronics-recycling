@@ -53,3 +53,18 @@ export function dockSlots(args: { date: string; hours: Record<string, string | n
   }
   return { open: true as const, slots }
 }
+
+/** A calendar day as the store reads it, e.g. "Wed, Dec 9, 2026". Never the server's zone. */
+export function dayText(at: Date | string, timeZone: string) {
+  return new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(at))
+}
+
+/** A moment as the store reads it, with the zone named, e.g. "Wed, Dec 9, 2026, 9:18 PM CST". */
+export function momentText(at: Date | string, timeZone: string) {
+  return new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(at))
+}
+
+/** The store's calendar date for a moment, as "YYYY-MM-DD". */
+export function localDate(at: Date | string, timeZone: string) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at))
+}
