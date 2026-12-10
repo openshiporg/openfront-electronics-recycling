@@ -2,7 +2,10 @@ import { LOT_EDITABLE_WHEN_OPEN } from './rules/lifecycle'
 
 /** Lot validate hook (§4.8). */
 export async function validateLotInput(args: { operation: string; item?: any; resolvedData: any; addValidationError(m: string): void }) {
-  const { item, resolvedData, addValidationError } = args
+  const { item, addValidationError } = args
+  // Keystone passes every field, with undefined for the ones this write does not set. Counting those keys
+  // refused every edit of a published lot, and let undefined hide the stored format and prices below.
+  const resolvedData: Record<string, any> = Object.fromEntries(Object.entries(args.resolvedData ?? {}).filter(([, v]) => v !== undefined))
   const next = { ...(item ?? {}), ...resolvedData }
   if (next.opensAt && next.closesAt && new Date(next.closesAt) <= new Date(next.opensAt)) addValidationError('The close time must be after the open time.')
   if (next.format === 'fixed_price' && !(next.fixedPriceMinor > 0)) addValidationError('A fixed-price lot needs a price.')

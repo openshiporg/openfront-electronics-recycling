@@ -12,6 +12,7 @@ const money = load('features/keystone/lib/rules/money.ts')
 const sheets = load('features/keystone/lib/rules/sheets.ts')
 const lifecycle = load('features/keystone/lib/rules/lifecycle.ts')
 const time = load('features/keystone/lib/rules/time.ts')
+const lotRules = load('features/keystone/lib/lotRules.ts')
 
 // ---------------------------------------------------------------- bidding
 
@@ -289,4 +290,33 @@ test('a dock slot counts overlapping bookings against its capacity', () => {
   const booked = [{ startsAt: '2026-11-24T13:00:00Z', endsAt: '2026-11-24T14:00:00Z' }, { startsAt: '2026-11-24T13:00:00Z', endsAt: '2026-11-24T14:00:00Z' }]
   const day = time.dockSlots({ date: '2026-11-24', hours, slotMinutes: 60, perWindow: 2, timeZone: 'America/New_York', booked })
   assert.deepEqual(day.slots.map((s) => [s.taken, s.free]), [[2, 0], [0, 2]])
+})
+
+// ---------------------------------------------------------------- lot edits after publishing
+
+// Keystone hands the hook every field of the list, undefined for the ones the write does not set.
+const lotWrite = (set) => ({ title: undefined, description: undefined, conditionSummary: undefined, closesAt: undefined, palletCount: undefined, format: undefined, bidBasis: undefined, reserveMinor: undefined, fixedPriceMinor: undefined, bidIncrementMinor: undefined, opensAt: undefined, status: undefined, lines: undefined, bids: undefined, ...set })
+const lotErrors = async (item, set) => { const errors = []; await lotRules.validateLotInput({ operation: 'update', item, resolvedData: lotWrite(set), addValidationError: (m) => errors.push(m) }); return errors }
+const openLot = { status: 'open', format: 'open_auction', bidBasis: 'lot_total', bidIncrementMinor: 25000, opensAt: '2026-12-01T15:00:00Z', closesAt: '2026-12-12T21:00:00Z' }
+
+test('a published lot: details and a later close can be saved; terms cannot', async () => {
+  assert.deepEqual(await lotErrors(openLot, { conditionSummary: 'Grade B, tested', palletCount: 6 }), [])
+  assert.deepEqual(await lotErrors(openLot, { closesAt: '2026-12-13T21:00:00Z' }), [])
+  const terms = await lotErrors(openLot, { reserveMinor: 100, conditionSummary: 'x' })
+  assert.equal(terms.length, 1)
+  assert.match(terms[0], /\(not reserveMinor\)/, 'only the field that was really sent is named')
+  assert.match((await lotErrors(openLot, { closesAt: '2026-12-11T21:00:00Z' }))[0], /never shortened/)
+})
+
+test('an awarded lot accepts a description fix and nothing else', async () => {
+  const awarded = { ...openLot, status: 'awarded' }
+  assert.deepEqual(await lotErrors(awarded, { conditionSummary: 'Two units short, credited' }), [])
+  assert.match((await lotErrors(awarded, { palletCount: 5 }))[0], /no longer open for changes/)
+})
+
+test('a draft lot keeps its stored terms in view when another field is saved', async () => {
+  // The stored format is open auction with no increment: saving the title alone must still say so.
+  const draft = { status: 'draft', format: 'open_auction', bidBasis: 'lot_total', bidIncrementMinor: null }
+  assert.match((await lotErrors(draft, { title: 'Renamed' }))[0], /needs a bid increment/)
+  assert.deepEqual(await lotErrors({ ...draft, bidIncrementMinor: 5000 }, { title: 'Renamed' }), [])
 })
