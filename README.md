@@ -123,3 +123,23 @@ The tests run against a real PostgreSQL database: set `TEST_DATABASE_URL`, or `O
 - `features/platform`: the staff dashboard pages. `app/dashboard` holds thin route files.
 - `app/(storefront)` and `features/storefront`: the public site for buyers and clients.
 - `migrations`: Prisma migrations, applied with `npm run migrate`.
+- `tests`: one file per area (`sell-side`, `buy-side`, `money`, `onboarding`, `rules`, `access-sweep` and others), run by `tests/run.cjs`. `tests/support/fixtures.cjs` makes buyers, lots and staff.
+
+## Adding a feature
+
+Every feature here is built the same way. Follow the existing one closest to yours.
+
+1. **Data.** Add or change the list in `features/keystone/models` (`sellSide.ts` for buyers, lots, bids and orders; `buySide.ts` for clients, jobs, assets and certificates; `money.ts` for invoices, payments and settlements; `people.ts` for users and roles). Run `npm run migrate:gen` to write the migration. Money is stored as whole minor units (cents) in fields ending `Minor`.
+2. **Rule.** Anything that can be decided without the database (is this bid valid, what does this invoice total) goes in `features/keystone/lib/rules` as a plain function with a test in `tests/rules.test.cjs`. Dates shown to people use `dayText`, `momentText` and `localDate` from `rules/time.ts` with the store time zone, never the server's.
+3. **Operation.** Write the function in `features/keystone/domain`. Change records only inside `inTransaction`, lock the row you are changing first with `lockRow`, refuse with `fail('plain sentence')`, and write an `audit` entry. An action a person might press twice takes an idempotency key through `withCommandReceipt` (see `placeBid` and `buyNow` in `domain/lots.ts`).
+4. **Expose it.** Add one line to `features/keystone/mutations/operations.ts` with who may call it: `'public'`, `'account'` (a signed-in buyer or client; the function checks ownership) or a list of staff permissions. A new permission is a checkbox field on `Role` in `models/people.ts`, added to `features/keystone/access.ts` and to the starter roles in `domain/onboarding.ts`.
+5. **Staff page.** Pages are in `features/platform/<area>/screens`, wrapped in `PlatformPage`. A button that runs an operation is `<OpButton op="...">`; a form is `<OpDrawer op="..." fields={[...]}>`. Add the page to `features/platform/lib/navigation.ts` with the permissions that may see it, and a thin route file under `app/dashboard`.
+6. **Public or portal page.** Screens are in `features/storefront/screens`, data readers in `features/storefront/lib/data`, and form actions in `features/storefront/lib/actions`.
+7. **Test it** against the database in the matching `tests/*.test.cjs` file, including what must be refused.
+
+Extension points that already exist:
+
+- **Payment providers:** adapters live in `features/integrations/payment` (`stripe.ts`, `manual.ts`, the shape in `types.ts`), each backed by a `PaymentProvider` record; webhooks arrive at `app/api/payment-webhooks/[providerCode]`. `domain/money.ts` calls the Stripe adapter by name today (`cardProvider`), so a second card provider is a new adapter file plus a choice in that one function, not a change to invoices.
+- **Files:** every upload goes through `storeUpload` / `storeFile` in `lib/services.ts` and is served by `/api/files/[id]` with an ownership check. Files live in the database (`StoredFile`), so they survive a redeploy with no disk or bucket to configure. To move them to object storage, change those two functions and the reader only.
+- **Documents:** PDFs (invoice, certificate, settlement statement, bill of lading, packing list) are built from blocks in `domain/documents.ts` and `lib/pdf.ts`.
+- **Facilities, sites, staff and roles** are records, not settings: a second warehouse, a second dock or a new job title needs no code.
