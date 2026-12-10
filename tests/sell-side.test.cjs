@@ -38,7 +38,7 @@ test('sealed bid: revise replaces the bid, withdraw removes it, one active bid p
 
 test('open auction: increment enforced, outbid notice, soft close extends', { skip }, async () => {
   const s = await f.settings(ctx.prisma)
-  const lot = await f.lot(ctx.prisma, { format: 'open_auction', openingBidMinor: 100000, bidIncrementMinor: 5000, closesAt: new Date(Date.now() + 30_000) })
+  const lot = await f.lot(ctx.prisma, { format: 'open_auction', openingBidMinor: 100000, bidIncrementMinor: 5000, closesAt: new Date(Date.now() + 150_000) })
   const a = await f.buyer(ctx.prisma)
   const b = await f.buyer(ctx.prisma)
   await assert.rejects(bidAs(a.user, { lotNumber: lot.lotNumber, amountMinor: 99000 }), /at least \$1,000\.00\./)
@@ -50,9 +50,11 @@ test('open auction: increment enforced, outbid notice, soft close extends', { sk
   if (s.softCloseWindowMinutes > 0 && s.softCloseMaxExtensions > 0) {
     // The first bid lands inside the window and extends the close; that pushes the
     // close outside the window, so the second bid does not extend it again.
+    // (The close starts 150 s out, inside the 3 minute window, so this holds as long as the
+    // second bid lands before the original close, even over a slow database link.)
     assert.equal(after.extensionCount, 1)
     assert.ok(new Date(second.closesAt) > lot.closesAt)
-    await ctx.prisma.lot.update({ where: { id: lot.id }, data: { closesAt: new Date(Date.now() + 20_000) } })
+    await ctx.prisma.lot.update({ where: { id: lot.id }, data: { closesAt: new Date(Date.now() + 120_000) } })
     const third = await bidAs(a.user, { lotNumber: lot.lotNumber, amountMinor: 110000 })
     assert.equal((await ctx.prisma.lot.findUnique({ where: { id: lot.id } })).extensionCount, 2)
     assert.ok(new Date(third.closesAt).getTime() > Date.now() + s.softCloseExtensionMinutes * 60_000 - 5_000)
@@ -185,6 +187,24 @@ test('race: two sealed bids from different buyers at the same moment both stand'
   const after = await ctx.prisma.lot.findUnique({ where: { id: lot.id } })
   assert.equal(after.bidCount, 3)
   assert.equal(after.currentAmountMinor, 202000)
+})
+
+test('buy now: a fixed-price lot is sold at its price with an order and an invoice; a second buyer is refused', { skip }, async () => {
+  const lot = await f.lot(ctx.prisma, { format: 'fixed_price', fixedPriceMinor: 240000 })
+  const a = await f.buyer(ctx.prisma)
+  const b = await f.buyer(ctx.prisma)
+  await assert.rejects(lots.placeBid(await ctx.as(a.user.id), { idempotencyKey: f.key(), lotNumber: lot.lotNumber, amountMinor: 100000 }), (e) => e.name === 'DomainError' || e.name === 'RuleError', 'a fixed-price lot takes no bids')
+  const key = f.key()
+  const bought = await lots.buyNow(await ctx.as(a.user.id), { lotNumber: lot.lotNumber, idempotencyKey: key })
+  assert.match(bought.orderNumber, /^SO-/)
+  const invoice = await ctx.prisma.invoice.findUnique({ where: { invoiceNumber: bought.invoiceNumber } })
+  assert.equal(invoice.subtotalMinor, 240000)
+  assert.equal(invoice.buyerCompanyId, a.company.id)
+  assert.equal((await ctx.prisma.lot.findUnique({ where: { id: lot.id } })).status, 'awarded')
+  // Pressing the button twice is one purchase, and the lot is gone for everyone else.
+  assert.deepEqual(await lots.buyNow(await ctx.as(a.user.id), { lotNumber: lot.lotNumber, idempotencyKey: key }), bought)
+  await assert.rejects(lots.buyNow(await ctx.as(b.user.id), { lotNumber: lot.lotNumber, idempotencyKey: f.key() }), /no longer available/)
+  assert.equal(await ctx.prisma.order.count({ where: { lotId: lot.id } }), 1)
 })
 
 test('award whole lot: order and invoice; the loser is told; a second award is refused', { skip }, async () => {

@@ -2,7 +2,7 @@ import { BULK, audit, clientIp, dbNow, fail, inTransaction, lockRow, nextNumber,
 import { awardOverrideProblem, bidEligibilityProblem, minimumOpenBid, perLineTotal, planPerLineAward, rankBids, softCloseExtension, type GridBid } from '../lib/rules/bidding'
 import { awardInvoiceLines } from '../lib/rules/money'
 import { sanitizationAllowsSale } from '../lib/rules/lifecycle'
-import { addBusinessDays } from '../lib/rules/time'
+import { addBusinessDays, dayText, momentText } from '../lib/rules/time'
 import { afterCommit, companyUsers, getSettings, moneyText, notify, staffWith } from '../lib/services'
 import { refreshLotHigh } from './buyers'
 import { hasPermission } from '../access'
@@ -259,9 +259,10 @@ export async function extendLotClose(context: Ctx, args: { lotId: string; closes
     const lot = await tx.lot.findUnique({ where: { id: args.lotId } })
     if (!['scheduled', 'open'].includes(lot.status)) fail('Only a scheduled or open lot can be extended.')
     if (closesAt <= new Date(lot.closesAt)) fail('The close time can be extended, never shortened.')
+    const zone = (await getSettings(tx)).timezone
     const updated = await tx.lot.update({ where: { id: lot.id }, data: { closesAt } })
-    await tx.lotAddendum.create({ data: { lotId: lot.id, body: `Closing time extended to ${closesAt.toISOString().slice(0, 16).replace('T', ' ')} UTC.${args.reason ? ` ${str(args.reason, 500)}` : ''}`, postedById: context.session!.itemId, postedAt: new Date() } })
-    await notify(tx, { userIds: await bidderUsers(tx, lot.id), type: 'lot_extended', title: `${lot.lotNumber} now closes later`, body: `${lot.title} now closes at ${closesAt.toUTCString()}.`, link: `/lots/${lot.lotNumber}` })
+    await tx.lotAddendum.create({ data: { lotId: lot.id, body: `Closing time extended to ${momentText(closesAt, zone)}.${args.reason ? ` ${str(args.reason, 500)}` : ''}`, postedById: context.session!.itemId, postedAt: new Date() } })
+    await notify(tx, { userIds: await bidderUsers(tx, lot.id), type: 'lot_extended', title: `${lot.lotNumber} now closes later`, body: `${lot.title} now closes at ${momentText(closesAt, zone)}.`, link: `/lots/${lot.lotNumber}` })
     await audit(tx, { actorId: context.session!.itemId, action: 'lot.extended', entityType: 'Lot', entityId: lot.id, before: { closesAt: lot.closesAt }, after: { closesAt }, reason: str(args.reason, 500) })
     return updated
   })
@@ -441,7 +442,9 @@ export async function buyNow(context: Ctx, args: { lotNumber: string; idempotenc
       const award = await createWholeLotAward(tx, { lotId: lot.id, bidId: bid.id, actorId: null, reason: 'Buy now', confirmBelowReserve: true })
       return { orderNumber: award.orderNumber, invoiceNumber: award.invoiceNumber }
     })
-  })
+    // Buy now is the bid checks plus the whole award (order, invoice, notices) in one transaction: about twice the
+    // statements of an award, so twice its time limit. The limit is only a ceiling; it is not reached on a nearby database.
+  }, { timeout: 60_000 })
   afterCommit(context)
   return result
 }
@@ -526,7 +529,7 @@ async function createAwardRecords(tx: Tx, input: { lot: any; bid: any; lines: Ar
     for (let i = 0; i < own.length; i++) await tx.asset.update({ where: { id: own[i].id }, data: { soldPriceMinor: i === own.length - 1 ? l.totalMinor - each * (own.length - 1) : each } })
   }
   for (const a of assets) await tx.custodyEvent.create({ data: { assetId: a.id, type: 'allocated', actorId: input.actorId, actorName: input.actorId ? '' : 'System', occurredAt: now, notes: `Sold on ${input.lot.lotNumber}, order ${orderNumber}` } })
-  await notify(tx, { userIds: await companyUsers(tx, company.id), type: 'lot_won', title: `You won ${input.lot.lotNumber}`, body: `${input.lot.title}: invoice ${invoiceNumber} for ${await moneyText(tx, invoice.totalMinor)} is due ${dueAt.toDateString()}.`, link: `/buyer/invoices/${invoiceNumber}` })
+  await notify(tx, { userIds: await companyUsers(tx, company.id), type: 'lot_won', title: `You won ${input.lot.lotNumber}`, body: `${input.lot.title}: invoice ${invoiceNumber} for ${await moneyText(tx, invoice.totalMinor)} is due ${dayText(dueAt, settings.timezone)}.`, link: `/buyer/invoices/${invoiceNumber}` })
   await audit(tx, { actorId: input.actorId, action: 'lot.awarded', entityType: 'Lot', entityId: input.lot.id, after: { awardId: award.id, companyId: company.id, amountMinor: total, orderNumber, invoiceNumber, isBelowReserve: input.isBelowReserve }, reason: input.reason })
   return { awardId: award.id, orderId: order.id, orderNumber, invoiceNumber }
 }

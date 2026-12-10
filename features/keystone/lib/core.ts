@@ -220,7 +220,9 @@ export async function command<T>(fn: () => Promise<T>): Promise<{ success: boole
     if (error instanceof DomainError || (error as Error)?.name === 'RuleError') return { success: false, error: (error as Error).message, data: null }
     const code = (error as any)?.code
     if (code === 'P2002') return { success: false, error: 'This was already done. Reload to see the latest state.', data: null }
-    if (code === 'P2034' || code === 'P2028') return { success: false, error: 'Another change was saved at the same moment. Try again.', data: null }
+    if (code === 'P2034') return { success: false, error: 'Another change was saved at the same moment. Try again.', data: null }
+    // P2028: the transaction ran out of time and was rolled back. Nobody else changed anything, so do not say so.
+    if (code === 'P2028') { console.error('[command] transaction timed out', (error as Error)?.message?.split('\n').pop()); return { success: false, error: 'That took too long and nothing was changed. Try again.', data: null } }
     console.error('[command]', error)
     return { success: false, error: 'Something went wrong. Nothing was changed.', data: null }
   }
