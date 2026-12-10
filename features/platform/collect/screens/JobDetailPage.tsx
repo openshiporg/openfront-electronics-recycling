@@ -58,6 +58,7 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
         const dispatch = can(staff, 'canDispatch')
         const collect = can(staff, 'canCollect', 'canDispatch')
         const certs = can(staff, 'canIssueCertificates')
+        const issued = (type: string) => j.certificates.some((c: any) => c.type === type && c.status === 'issued')
         const s = j.status
         const commodity = can(staff, 'canAuditAssets', 'canReceive', 'canManageDownstream') && !['closed', 'cancelled', 'declined'].includes(s)
         const commodityFields = (c?: any) => [
@@ -140,9 +141,10 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
                 </DataTable>
               ) : <Empty>No commodity lines.</Empty>}
             </Section>
-            <Section title="Certificates" count={j.certificates.length} actions={certs && ['completed', 'settled', 'closed'].includes(s) ? <Track>
-              <OpButton op="issueCertificate" input={{ jobId: j.id, type: 'data_destruction' }} label="Issue data destruction certificate" />
-              <OpButton op="issueCertificate" input={{ jobId: j.id, type: 'recycling' }} label="Issue recycling certificate" />
+            <Section title="Certificates" count={j.certificates.length} actions={certs && ['processing', 'completed', 'settled', 'closed'].includes(s) ? <Track>
+              {/* Both are issued while the job is in processing: Complete refuses until they exist. */}
+              {j.hasDataBearing && !issued('data_destruction') ? <OpButton op="issueCertificate" input={{ jobId: j.id, type: 'data_destruction' }} label="Issue data destruction certificate" /> : null}
+              {!issued('recycling') ? <OpButton op="issueCertificate" input={{ jobId: j.id, type: 'recycling' }} label="Issue recycling certificate" /> : null}
             </Track> : null}>
               {j.certificates.length ? <ul className="grid gap-1 text-sm">{j.certificates.map((c: any) => <li key={c.id}><RowLink href={`/dashboard/platform/certificates?certificate=${c.id}`}>{c.certificateNumber}</RowLink> {label(c.type)} <Status value={c.status} /> {day(c.issuedAt)}</li>)}</ul> : <Empty>None issued.</Empty>}
             </Section>

@@ -13,7 +13,7 @@ export default async function CertificatesPage({ searchParams }: { searchParams:
     <PlatformPage route="/platform/certificates" title="Certificates" meta="Certificates of data destruction and of recycling. Each has a public verification code.">
       {async (staff) => {
         const issue = can(staff, 'canIssueCertificates')
-        const ready = issue ? await listQuery<any>('query { jobs(where: { status: { in: [completed, settled, closed] } }, orderBy: [{ completedAt: desc }], take: 100) { id jobNumber hasDataBearing organization { name } certificates(where: { status: { equals: issued } }) { type } } }') : null
+        const ready = issue ? await listQuery<any>('query { jobs(where: { status: { in: [processing, completed, settled, closed] } }, orderBy: [{ completedAt: desc }], take: 100) { id jobNumber hasDataBearing organization { name } certificates(where: { status: { equals: issued } }) { type } } }') : null
         const waiting = ready?.ok ? ready.data.jobs.filter((j: any) => !j.certificates.some((c: any) => c.type === 'recycling') || (j.hasDataBearing && !j.certificates.some((c: any) => c.type === 'data_destruction'))) : []
         const where = q ? { OR: [{ certificateNumber: { contains: q, mode: 'insensitive' } }, { verificationCode: { equals: q } }, { job: { jobNumber: { contains: q, mode: 'insensitive' } } }, { organization: { name: { contains: q, mode: 'insensitive' } } }] } : {}
         const data = await readTabbedList<any>({ list: 'certificates', type: 'Certificate', fields: 'id certificateNumber type status issuedAt verificationCode revokedReason revokedAt issuedBy { name } job { id jobNumber } organization { name } replaces { certificateNumber } pdf { id }', current: status, where, orderBy: [{ issuedAt: 'desc' }], page: Number(param(sp, 'page')) || 1, tabs: [
@@ -24,7 +24,7 @@ export default async function CertificatesPage({ searchParams }: { searchParams:
         return (
           <>
             {waiting.length ? (
-              <Section title="Completed jobs without a certificate" count={waiting.length}>
+              <Section title="Jobs waiting for a certificate" count={waiting.length}>
                 <ul className="grid gap-2 text-sm">{waiting.map((j: any) => {
                   const has = (t: string) => j.certificates.some((c: any) => c.type === t)
                   return <li key={j.id} className="flex flex-wrap items-center gap-2"><RowLink href={`/dashboard/platform/jobs/${j.id}`}>{j.jobNumber}</RowLink> <span className="text-muted-foreground">{j.organization?.name}</span>
