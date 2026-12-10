@@ -44,15 +44,15 @@ export async function readTabbedList<T = any>(args: {
 }
 
 /** Status tabs + table + pager for a readTabbedList result. */
-export function TabbedTable<T>({ path, params, data, head, row, empty, tabKey = 'status', label: tableLabel }: {
-  path: string; params: Record<string, string>; data: Awaited<ReturnType<typeof readTabbedList<T>>>; head: Array<{ label: ReactNode; className?: string }>; row: (item: T) => ReactNode; empty: ReactNode; tabKey?: string; label: string
+export function TabbedTable<T>({ path, params, data, head, row, empty, tabKey = 'status', label: tableLabel, stack }: {
+  path: string; params: Record<string, string>; data: Awaited<ReturnType<typeof readTabbedList<T>>>; head: Array<{ label: ReactNode; className?: string }>; row: (item: T) => ReactNode; empty: ReactNode; tabKey?: string; label: string; stack?: boolean
 }) {
   if (!data.ok) return <Notice tone="alert">{data.error}</Notice>
   const href = (patch: Record<string, string>) => tabHref(path, params, patch)
   return (
     <div className="grid gap-3">
       <StatusTabs tabs={data.tabs} current={data.tab} hrefFor={(value) => href({ [tabKey]: value, page: '' })} />
-      {data.items.length ? <DataTable label={tableLabel} head={head}>{data.items.map(row)}</DataTable> : <Empty>{empty}</Empty>}
+      {data.items.length ? <DataTable stack={stack} label={tableLabel} head={head}>{data.items.map(row)}</DataTable> : <Empty>{empty}</Empty>}
       <Pager label={`${tableLabel} pages`} page={data.page} pages={data.pages} prev={data.page > 1 ? href({ page: String(data.page - 1) }) : null} next={data.page < data.pages ? href({ page: String(data.page + 1) }) : null} />
     </div>
   )

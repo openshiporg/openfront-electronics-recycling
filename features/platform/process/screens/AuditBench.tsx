@@ -74,7 +74,7 @@ export function AuditBench({ jobId, containers, categories, cosmetic, functional
         <label className={field}>Manufacturer<Input value={manufacturer} onChange={(e) => setManufacturer(e.target.value)} /></label>
         <label className={field}>Model<Input value={model} onChange={(e) => setModel(e.target.value)} /></label>
         <label className={field}>Client asset tag<Input value={tag} onChange={(e) => setTag(e.target.value)} /></label>
-        <label className={field}>Weight<Input inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} /></label>
+        <label className={field}>Weight (lb)<Input inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} /></label>
         <label className={field}>Cosmetic<select className={selectClass} value={cosmeticGradeId} onChange={(e) => setCosmetic(e.target.value)}><option value="">—</option>{cosmetic.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</select></label>
         <label className={field}>Functional<select className={selectClass} value={functionalGradeId} onChange={(e) => setFunctional(e.target.value)}><option value="">—</option>{functional.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</select></label>
       </div>
@@ -90,7 +90,7 @@ export function AuditBench({ jobId, containers, categories, cosmetic, functional
         </> : null}
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <label className={field}>Disposition<select className={selectClass} value={disposition} onChange={(e) => setDisposition(e.target.value)}>{['undecided', 'resale', 'parts', 'recycle', 'return'].map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
+        <label className={field}>Disposition<select className={selectClass} value={disposition} onChange={(e) => setDisposition(e.target.value)}>{['undecided', 'resale', 'parts', 'recycle', 'return'].map((d) => <option key={d} value={d}>{d.charAt(0).toUpperCase() + d.slice(1)}</option>)}</select></label>
         <label className={field}>Location<Input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Bin or rack" /></label>
       </div>
       <label className={field}>Test notes<Input value={notes} onChange={(e) => setNotes(e.target.value)} /></label>

@@ -40,14 +40,14 @@ export default async function SanitizationPage({ searchParams }: { searchParams:
               { name: 'reportFile', label: 'Tool report', type: 'file' },
             ]} submitLabel="Record" /> : null}>
               {r.data.pending.length ? (
-                <DataTable label="Assets to sanitise" head={[{ label: <SelectAll group="assetIds" /> }, { label: 'Asset' }, { label: 'Item' }, { label: 'Job' }, { label: 'Status' }]}>
+                <DataTable stack label="Assets to sanitise" head={[{ label: <SelectAll group="assetIds" /> }, { label: 'Asset' }, { label: 'Item' }, { label: 'Job' }, { label: 'Status' }]}>
                   {r.data.pending.map((a: any) => <tr key={a.id}><Td><input type="checkbox" data-select="assetIds" value={a.id} aria-label={`Select ${a.assetNumber}`} /></Td><Td><span className="font-mono text-xs">{a.assetNumber}</span> {a.serialNumber}</Td><Td>{[a.manufacturer, a.model].filter(Boolean).join(' ')} <span className="text-xs text-muted-foreground">{a.category?.name}</span></Td><Td>{a.job ? <RowLink href={`/dashboard/platform/jobs/${a.job.id}`}>{a.job.jobNumber}</RowLink> : '—'}</Td><Td><Status value={a.sanitizationStatus} /></Td></tr>)}
                 </DataTable>
               ) : <Empty>Nothing waiting.</Empty>}
             </Section>
             {sanitize ? <Section title="Import an erasure report"><ErasureImport /></Section> : null}
             {can(staff, 'canVerifySanitization') ? <Section title="Verify a sample" count={r.data.unverified}><p className="mb-2 text-sm text-muted-foreground">{r.data.unverified} passed record(s) not yet verified. The sample size follows the verification rate in Settings.</p><SampleDraw /></Section> : null}
-            <TabbedTable label="Sanitisation records" tabKey="result" path="/dashboard/platform/sanitization" params={{ result }} data={data} empty="No records." head={[{ label: 'Asset' }, { label: 'Method' }, { label: 'Result' }, { label: 'By' }, { label: 'When' }, { label: 'Verified' }]} row={(x) => (
+            <TabbedTable stack label="Sanitisation records" tabKey="result" path="/dashboard/platform/sanitization" params={{ result }} data={data} empty="No records." head={[{ label: 'Asset' }, { label: 'Method' }, { label: 'Result' }, { label: 'By' }, { label: 'When' }, { label: 'Verified' }]} row={(x) => (
               <tr key={x.id}>
                 <Td><span className="font-mono text-xs">{x.asset?.assetNumber}</span> {x.asset?.serialNumber}{x.asset?.job ? <div className="text-xs text-muted-foreground">{x.asset.job.jobNumber}</div> : null}</Td>
                 <Td>{term(x.method)} · {label(x.technique)}<div className="text-xs text-muted-foreground">{[x.standard, x.tool, x.toolVersion, x.reportReference].filter(Boolean).join(' · ')}</div>{x.reportFile ? <a className="text-xs underline" href={`/api/files/${x.reportFile.id}`} target="_blank">{x.reportFile.filename}</a> : null}</Td>

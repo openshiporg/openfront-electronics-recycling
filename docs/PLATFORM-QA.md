@@ -41,6 +41,10 @@ starter password; the owner set a new one for each on the Team page (stored outs
 | K4 schedule | Dispatch | Dispatcher | exercised locally (402), live pending | JOB-001006 | Nov 28, 09:00–12:00; Jordan Hale; dispatch cards at phone width and load names materials |
 | K5 collect | My stops | Driver Marcus Bell | exercised locally (402), live pending | JOB-001003 | HAL-P1 and HAL-G1; signed collection; screen shows access hours, material names and weight units |
 | K6 receive and seal exception | Receiving | Receiving | exercised locally (402), live pending | JOB-001003 | HAL-P1 received matching; HAL-G1 mismatched S-448831 versus S-448813; resolution recorded; job now Received, no open exceptions |
+| R1 bench audit | Audit bench | Technician | exercised locally (402), live pending | A-0001121, serial HAL-7090-0191 on JOB-001003 | Dell OptiPlex 7090, grades, location and resale disposition recorded; weight label now includes lb |
+| R5 sanitisation | Data sanitisation | Technician | exercised locally (402), live pending | A-0001121 | Purge / crypto erase record saved with Dell BIOS tool and reference |
+| R6 erasure import | Data sanitisation | Technician | exercised locally (402), live pending | Halvorsen-erasure-report.csv | One serial matched; imported one record through check/add UI |
+| R7 second-person verification | Data sanitisation | Compliance | exercised locally (402), live pending | A-0001121 | Random sample selected own asset, confirmed as Helen Brooks (not operator Priya); sanitisation tables now stack on phones; sample technique shown in words |
 | Audit log | Audit log | Owner | done | | Plain-word actions, record links, before/after as key: value, no raw ids or JSON, search fits 402; local `::1` addresses hidden |
 | Custody notes | Custody log | Owner | done | | Underscore values in notes shown as words |
 | Storefront bid sheet (item 6) | Lot page | Buyer | done | | `previewBidSheet` → `checkBidSheet` |
