@@ -36,7 +36,7 @@ module.exports = __toCommonJS(keystone_exports);
 
 // features/keystone/index.ts
 var import_auth = require("@keystone-6/auth");
-var import_core28 = require("@keystone-6/core");
+var import_core29 = require("@keystone-6/core");
 var import_config = require("dotenv/config");
 var import_node_crypto7 = require("node:crypto");
 
@@ -317,6 +317,25 @@ function clientIp(context) {
   const value = Array.isArray(forwarded) ? forwarded[0] : forwarded;
   return String(value || req?.socket?.remoteAddress || "").split(",")[0].trim().slice(0, 64);
 }
+function requestOrigin(context) {
+  const headers = context?.req?.headers;
+  if (!headers) return "";
+  const first = (v) => String(Array.isArray(v) ? v[0] : v ?? "").split(",")[0].trim();
+  const host = first(headers["x-forwarded-host"]) || first(headers.host);
+  if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return "";
+  const proto = first(headers["x-forwarded-proto"]) || (context?.req?.socket?.encrypted ? "https" : /^(localhost|127\.|\[::1\])/.test(host) ? "http" : "https");
+  return `${proto === "http" ? "http" : "https"}://${host.toLowerCase()}`;
+}
+function cleanSiteUrl(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) && !/^https?:\/\//i.test(raw) || /\s/.test(raw)) return "";
+  try {
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return /^https?:$/.test(url.protocol) && !url.username && (url.hostname.includes(".") || url.hostname === "localhost") ? url.origin : "";
+  } catch {
+    return "";
+  }
+}
 function userAgent(context) {
   return String(context.req?.headers?.["user-agent"] || "").slice(0, 300);
 }
@@ -514,7 +533,7 @@ var permissionFields = Object.fromEntries(
 var Role = (0, import_core2.list)({
   access: {
     operation: {
-      query: isSignedIn,
+      query: can("canAccessDashboard"),
       create: permissions.canManageUsers,
       update: permissions.canManageUsers,
       delete: permissions.canManageUsers
@@ -587,7 +606,15 @@ var StoreSettings = (0, import_core2.list)({
     smtpUser: (0, import_fields3.text)(),
     smtpPassword: (0, import_fields3.text)({ access: { read: denyAll }, ui: { itemView: { fieldMode: "edit" }, listView: { fieldMode: "hidden" } } }),
     smtpFrom: (0, import_fields3.text)(),
-    storefrontUrl: (0, import_fields3.text)({ ui: { description: "Public address of the site, used in email links." } }),
+    storefrontUrl: (0, import_fields3.text)({
+      ui: { description: "Public address of the site, used for links in email, notices and certificates. Empty: the address staff use." },
+      hooks: {
+        resolveInput: ({ resolvedData }) => resolvedData.storefrontUrl === void 0 ? void 0 : cleanSiteUrl(resolvedData.storefrontUrl),
+        validateInput: ({ resolvedData, inputData, addValidationError }) => {
+          if (inputData.storefrontUrl && !resolvedData.storefrontUrl) addValidationError("Enter the site address as https://your-domain.com.");
+        }
+      }
+    }),
     ...trackingFields
   }
 });
@@ -693,7 +720,7 @@ var StoredFile = (0, import_core2.list)({
 var peopleLists = { User, Role, StoreSettings, Facility, Certification, MaterialCategory, GradeDefinition, AcceptedItem, StoredFile };
 
 // features/keystone/models/buySide.ts
-var import_core3 = require("@keystone-6/core");
+var import_core4 = require("@keystone-6/core");
 var import_fields5 = require("@keystone-6/core/fields");
 
 // features/keystone/lib/rules/lifecycle.ts
@@ -748,14 +775,17 @@ function jobCompletionProblem(assets) {
 var LOT_EDITABLE_WHEN_OPEN = ["title", "description", "conditionSummary", "closesAt", "images", "palletCount", "weight", "dimensions", "category", "facility", "slug", "shippingTerms", "exportAllowed", "warrantyDays"];
 
 // features/keystone/lib/assetRules.ts
+var FOR_SALE = ["ready_for_sale", "allocated", "sold"];
 async function assertAssetMayChange(args) {
-  const { item, resolvedData } = args;
-  if (!item) return;
-  const next = { ...item, ...resolvedData };
-  if (["ready_for_sale", "allocated", "sold"].includes(item.status) && !sanitizationAllowsSale(next)) {
-    args.addValidationError("This asset is for sale, so its data-bearing and storage details cannot be changed to fail the sanitisation rule.");
+  const { item } = args;
+  const resolvedData = Object.fromEntries(Object.entries(args.resolvedData ?? {}).filter(([, v]) => v !== void 0));
+  const next = { ...item ?? {}, ...resolvedData };
+  const lotLineSet = resolvedData.lotLine !== void 0 ? Boolean(resolvedData.lotLine?.connect) : Boolean(item?.lotLineId);
+  const forSale = FOR_SALE.includes(next.status) || lotLineSet;
+  if (forSale && !sanitizationAllowsSale({ isDataBearing: Boolean(next.isDataBearing), storageRemoved: Boolean(next.storageRemoved), sanitizationStatus: next.sanitizationStatus ?? "pending" })) {
+    args.addValidationError(item && FOR_SALE.includes(item.status) && !("status" in resolvedData) && resolvedData.lotLine === void 0 ? "This asset is for sale, so its data-bearing and storage details cannot be changed to fail the sanitisation rule." : "This asset is data-bearing and has not passed sanitisation, so it cannot be made ready for sale or put on a lot.");
   }
-  if (item.status === "on_hold" && Object.keys(resolvedData).some((k) => !["testNotes", "locationCode"].includes(k))) {
+  if (item?.status === "on_hold" && Object.keys(resolvedData).some((k) => !["testNotes", "locationCode"].includes(k))) {
     args.addValidationError("This asset is on hold. Release the hold before changing it.");
   }
 }
@@ -767,7 +797,7 @@ var SANITIZATION_STATUSES = ["not_required", "pending", "passed", "failed", "des
 var SETTLEMENT_STATUSES = ["draft", "in_review", "published", "disputed", "paid", "closed"];
 var jobRead = ["canManageJobs", "canManageClients", "canDispatch", "canCollect", "canReceive", "canAuditAssets", "canSanitize", "canIssueCertificates", "canManageSettlements", "canViewReports"];
 var processRead = ["canAuditAssets", "canSanitize", "canVerifySanitization", "canIssueCertificates", "canManageLots", "canManageJobs", "canReceive", "canManageDownstream", "canViewReports"];
-var ClientOrganization = (0, import_core3.list)({
+var ClientOrganization = (0, import_core4.list)({
   access: staffAccess([...jobRead, "canManagePayments"], "canManageClients", { delete: false }),
   ui: { listView: { initialColumns: ["name", "industry", "status", "accountManager", "billingEmail"] } },
   fields: {
@@ -789,7 +819,7 @@ var ClientOrganization = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var ClientSite = (0, import_core3.list)({
+var ClientSite = (0, import_core4.list)({
   access: staffAccess([...jobRead], "canManageClients"),
   ui: { listView: { initialColumns: ["name", "organization", "city", "contactName", "hasDock"] } },
   fields: {
@@ -809,7 +839,7 @@ var ClientSite = (0, import_core3.list)({
 function sumDecimal(values) {
   return values.reduce((sum, v) => sum + (v == null ? 0 : Number(v.toString())), 0);
 }
-var Job = (0, import_core3.list)({
+var Job = (0, import_core4.list)({
   access: staffAccess([...jobRead], ["canManageJobs", "canManageClients", "canDispatch"], { delete: false }),
   hooks: { resolveInput: assignNumber("job", "jobNumber") },
   ui: { labelField: "jobNumber", listView: { initialColumns: ["jobNumber", "type", "status", "organization", "scheduledDate", "driver"] } },
@@ -863,8 +893,8 @@ var Job = (0, import_core3.list)({
     dockAppointments: (0, import_fields5.relationship)({ ref: "DockAppointment.job", many: true }),
     internalNotes: (0, import_fields5.text)({ ui: { displayMode: "textarea" } }),
     totalWeight: (0, import_fields5.virtual)({
-      field: import_core3.graphql.field({
-        type: import_core3.graphql.Float,
+      field: import_core4.graphql.field({
+        type: import_core4.graphql.Float,
         async resolve(item, _args, context) {
           const containers = await context.prisma.container.findMany({ where: { jobId: item.id }, select: { grossWeight: true, tareWeight: true } });
           return containers.reduce((sum, c) => sum + Math.max(0, Number(c.grossWeight ?? 0) - Number(c.tareWeight ?? 0)), 0);
@@ -872,21 +902,21 @@ var Job = (0, import_core3.list)({
       })
     }),
     assetCount: (0, import_fields5.virtual)({
-      field: import_core3.graphql.field({ type: import_core3.graphql.Int, resolve: (item, _a, context) => context.prisma.asset.count({ where: { jobId: item.id } }) })
+      field: import_core4.graphql.field({ type: import_core4.graphql.Int, resolve: (item, _a, context) => context.prisma.asset.count({ where: { jobId: item.id } }) })
     }),
     dataBearingCount: (0, import_fields5.virtual)({
-      field: import_core3.graphql.field({ type: import_core3.graphql.Int, resolve: (item, _a, context) => context.prisma.asset.count({ where: { jobId: item.id, isDataBearing: true } }) })
+      field: import_core4.graphql.field({ type: import_core4.graphql.Int, resolve: (item, _a, context) => context.prisma.asset.count({ where: { jobId: item.id, isDataBearing: true } }) })
     }),
     sanitizedCount: (0, import_fields5.virtual)({
-      field: import_core3.graphql.field({
-        type: import_core3.graphql.Int,
+      field: import_core4.graphql.field({
+        type: import_core4.graphql.Int,
         resolve: (item, _a, context) => context.prisma.asset.count({ where: { jobId: item.id, isDataBearing: true, sanitizationStatus: { in: ["passed", "destroyed"] } } })
       })
     }),
     ...trackingFields
   }
 });
-var JobEstimateLine = (0, import_core3.list)({
+var JobEstimateLine = (0, import_core4.list)({
   access: staffAccess([...jobRead], ["canManageJobs", "canManageClients"]),
   fields: {
     job: (0, import_fields5.relationship)({ ref: "Job.estimateLines" }),
@@ -897,7 +927,7 @@ var JobEstimateLine = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var JobServiceLine = (0, import_core3.list)({
+var JobServiceLine = (0, import_core4.list)({
   access: staffAccess([...jobRead], ["canManageJobs", "canManageClients"]),
   ui: { listView: { initialColumns: ["job", "kind", "description", "quantity", "unitPriceMinor", "totalMinor"] } },
   hooks: {
@@ -917,7 +947,7 @@ var JobServiceLine = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var JobPhoto = (0, import_core3.list)({
+var JobPhoto = (0, import_core4.list)({
   access: staffAccess([...jobRead], ["canManageJobs", "canCollect", "canReceive"]),
   fields: {
     job: (0, import_fields5.relationship)({ ref: "Job.photos" }),
@@ -927,7 +957,7 @@ var JobPhoto = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var Container = (0, import_core3.list)({
+var Container = (0, import_core4.list)({
   access: staffAccess([...jobRead], ["canCollect", "canReceive", "canManageJobs"], { delete: false }),
   ui: { labelField: "label", listView: { initialColumns: ["label", "job", "type", "sealNumber", "status", "grossWeight", "tareWeight"] } },
   fields: {
@@ -943,8 +973,8 @@ var Container = (0, import_core3.list)({
     grossWeight: (0, import_fields5.decimal)({ precision: 12, scale: 2 }),
     tareWeight: (0, import_fields5.decimal)({ precision: 12, scale: 2 }),
     netWeight: (0, import_fields5.virtual)({
-      field: import_core3.graphql.field({
-        type: import_core3.graphql.Float,
+      field: import_core4.graphql.field({
+        type: import_core4.graphql.Float,
         resolve: (item) => item.grossWeight == null ? null : Math.max(0, Number(item.grossWeight) - Number(item.tareWeight ?? 0))
       })
     }),
@@ -955,7 +985,7 @@ var Container = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var CustodyEvent = (0, import_core3.list)({
+var CustodyEvent = (0, import_core4.list)({
   access: { operation: { query: anyOf(...jobRead, "canManageLots", "canManageDownstream"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, hideDelete: true, listView: { initialColumns: ["occurredAt", "type", "job", "container", "asset", "actorName", "signerName"] } },
   fields: {
@@ -974,7 +1004,7 @@ var CustodyEvent = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var Asset = (0, import_core3.list)({
+var Asset = (0, import_core4.list)({
   access: staffAccess([...processRead], ["canAuditAssets", "canManageLots"], { delete: false }),
   ui: { labelField: "assetNumber", listView: { initialColumns: ["assetNumber", "serialNumber", "manufacturer", "model", "status", "sanitizationStatus", "disposition", "job"] } },
   hooks: {
@@ -1025,7 +1055,7 @@ var Asset = (0, import_core3.list)({
 function select_disposition() {
   return status(["undecided", "resale", "parts", "recycle", "return", "hold"], "undecided");
 }
-var AssetPhoto = (0, import_core3.list)({
+var AssetPhoto = (0, import_core4.list)({
   access: staffAccess([...processRead], ["canAuditAssets"]),
   fields: {
     asset: (0, import_fields5.relationship)({ ref: "Asset.photos" }),
@@ -1034,7 +1064,7 @@ var AssetPhoto = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var SanitizationRecord = (0, import_core3.list)({
+var SanitizationRecord = (0, import_core4.list)({
   access: { operation: { query: anyOf(...processRead), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, hideDelete: true, listView: { initialColumns: ["asset", "method", "technique", "tool", "result", "operator", "verifiedBy", "completedAt"] } },
   fields: {
@@ -1059,7 +1089,7 @@ var SanitizationRecord = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var ErasureImport = (0, import_core3.list)({
+var ErasureImport = (0, import_core4.list)({
   access: { operation: { query: anyOf(...processRead), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, listView: { initialColumns: ["createdAt", "tool", "status", "rowCount", "matchedCount", "uploadedBy"] } },
   fields: {
@@ -1076,7 +1106,7 @@ var ErasureImport = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var CommodityLine = (0, import_core3.list)({
+var CommodityLine = (0, import_core4.list)({
   access: staffAccess([...processRead], ["canAuditAssets", "canReceive", "canManageDownstream"]),
   ui: { listView: { initialColumns: ["job", "category", "weight", "outboundLine", "notes"] } },
   fields: {
@@ -1088,7 +1118,7 @@ var CommodityLine = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var Certificate = (0, import_core3.list)({
+var Certificate = (0, import_core4.list)({
   access: { operation: { query: anyOf(...jobRead, "canVerifySanitization"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, hideDelete: true, labelField: "certificateNumber", listView: { initialColumns: ["certificateNumber", "type", "job", "organization", "status", "issuedAt"] } },
   fields: {
@@ -1108,7 +1138,7 @@ var Certificate = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var Settlement = (0, import_core3.list)({
+var Settlement = (0, import_core4.list)({
   access: staffAccess(["canManageSettlements", "canManageClients", "canManagePayments", "canViewReports"], "canManageSettlements", { create: false, delete: false }),
   ui: { labelField: "settlementNumber", listView: { initialColumns: ["settlementNumber", "job", "organization", "status", "netMinor", "publishedAt"] } },
   fields: {
@@ -1131,7 +1161,7 @@ var Settlement = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var SettlementLine = (0, import_core3.list)({
+var SettlementLine = (0, import_core4.list)({
   access: { operation: { query: anyOf("canManageSettlements", "canManageClients", "canManagePayments", "canViewReports"), create: denyAll, update: denyAll, delete: denyAll } },
   fields: {
     settlement: (0, import_fields5.relationship)({ ref: "Settlement.lines" }),
@@ -1145,7 +1175,7 @@ var SettlementLine = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var DownstreamVendor = (0, import_core3.list)({
+var DownstreamVendor = (0, import_core4.list)({
   access: staffAccess(["canManageDownstream", "canIssueCertificates", "canViewReports"], "canManageDownstream"),
   ui: { listView: { initialColumns: ["name", "countryCode", "status", "approvedOn", "reviewDueOn"] } },
   fields: {
@@ -1164,7 +1194,7 @@ var DownstreamVendor = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var OutboundShipment = (0, import_core3.list)({
+var OutboundShipment = (0, import_core4.list)({
   access: staffAccess(["canManageDownstream", "canViewReports"], "canManageDownstream", { delete: false }),
   hooks: { resolveInput: assignNumber("shipment", "shipmentNumber") },
   ui: { labelField: "shipmentNumber", listView: { initialColumns: ["shipmentNumber", "vendor", "status", "shippedAt", "carrier", "receivedWeight"] } },
@@ -1178,8 +1208,8 @@ var OutboundShipment = (0, import_core3.list)({
     billOfLading: (0, import_fields5.text)(),
     lines: (0, import_fields5.relationship)({ ref: "OutboundShipmentLine.shipment", many: true }),
     totalWeight: (0, import_fields5.virtual)({
-      field: import_core3.graphql.field({
-        type: import_core3.graphql.Float,
+      field: import_core4.graphql.field({
+        type: import_core4.graphql.Float,
         async resolve(item, _a, context) {
           const lines = await context.prisma.outboundShipmentLine.findMany({ where: { shipmentId: item.id }, select: { weight: true } });
           return sumDecimal(lines.map((l) => l.weight));
@@ -1193,7 +1223,7 @@ var OutboundShipment = (0, import_core3.list)({
     ...trackingFields
   }
 });
-var OutboundShipmentLine = (0, import_core3.list)({
+var OutboundShipmentLine = (0, import_core4.list)({
   access: staffAccess(["canManageDownstream", "canViewReports"], "canManageDownstream"),
   fields: {
     shipment: (0, import_fields5.relationship)({ ref: "OutboundShipment.lines" }),
@@ -1228,7 +1258,7 @@ var buySideLists = {
 };
 
 // features/keystone/models/sellSide.ts
-var import_core4 = require("@keystone-6/core");
+var import_core5 = require("@keystone-6/core");
 var import_fields7 = require("@keystone-6/core/fields");
 var import_fields_document2 = require("@keystone-6/fields-document");
 
@@ -1263,7 +1293,7 @@ var LOT_STATUSES = ["draft", "scheduled", "open", "closed", "awarded", "complete
 var BID_STATUSES = ["active", "superseded", "withdrawn", "won", "partially_won", "lost", "void", "defaulted", "expired"];
 var ORDER_STATUSES = ["awaiting_payment", "paid", "ready_for_release", "released", "completed", "defaulted", "cancelled"];
 var sellRead = ["canManageBuyers", "canManageLots", "canAwardLots", "canManagePayments", "canViewReports", "canDispatch"];
-var BuyerCompany = (0, import_core4.list)({
+var BuyerCompany = (0, import_core5.list)({
   access: staffAccess([...sellRead], "canManageBuyers", { delete: false }),
   ui: { labelField: "legalName", listView: { initialColumns: ["legalName", "tradingName", "countryCode", "status", "taxStatus", "strikes", "spendLimitMinor"] } },
   fields: {
@@ -1298,7 +1328,7 @@ var BuyerCompany = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var BuyerDocument = (0, import_core4.list)({
+var BuyerDocument = (0, import_core5.list)({
   access: staffAccess([...sellRead], "canManageBuyers"),
   ui: { listView: { initialColumns: ["company", "type", "state", "expiresOn", "status"] } },
   fields: {
@@ -1314,7 +1344,7 @@ var BuyerDocument = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var BuyerMessage = (0, import_core4.list)({
+var BuyerMessage = (0, import_core5.list)({
   access: staffAccess([...sellRead], "canManageBuyers", { update: false, delete: false }),
   ui: { listView: { initialColumns: ["company", "author", "fromStaff", "createdAt"] } },
   fields: {
@@ -1325,7 +1355,7 @@ var BuyerMessage = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var SaleEvent = (0, import_core4.list)({
+var SaleEvent = (0, import_core5.list)({
   access: staffAccess([...sellRead], "canManageLots", { delete: false }),
   ui: { labelField: "title", listView: { initialColumns: ["title", "opensAt", "closesAt", "status", "announcementSentAt"] } },
   fields: {
@@ -1340,7 +1370,7 @@ var SaleEvent = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var Lot = (0, import_core4.list)({
+var Lot = (0, import_core5.list)({
   access: {
     operation: { query: anyOf(...sellRead), create: can("canManageLots"), update: can("canManageLots"), delete: can("canManageLots") },
     item: { delete: ({ item }) => item.status === "draft" }
@@ -1371,8 +1401,8 @@ var Lot = (0, import_core4.list)({
     currentAmountMinor: (0, import_fields7.integer)({ ...readOnly, access: { create: denyAll, update: denyAll, read: ({ session, item }) => item.format !== "sealed_bid" || hasPermission(session, "canSeeSealedBidAmountsBeforeClose") || !["open", "scheduled"].includes(String(item.status)) } }),
     bidCount: (0, import_fields7.integer)({ defaultValue: 0, ...readOnly }),
     unitCount: (0, import_fields7.virtual)({
-      field: import_core4.graphql.field({
-        type: import_core4.graphql.Int,
+      field: import_core5.graphql.field({
+        type: import_core5.graphql.Int,
         async resolve(item, _a, context) {
           const result = await context.prisma.lotLine.aggregate({ where: { lotId: item.id, unit: "each" }, _sum: { quantity: true } });
           return Number(result._sum.quantity ?? 0);
@@ -1400,7 +1430,7 @@ var Lot = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var LotLine = (0, import_core4.list)({
+var LotLine = (0, import_core5.list)({
   access: {
     operation: { query: anyOf(...sellRead), create: can("canManageLots"), update: can("canManageLots"), delete: can("canManageLots") }
   },
@@ -1426,7 +1456,7 @@ var LotLine = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var LotImage = (0, import_core4.list)({
+var LotImage = (0, import_core5.list)({
   access: staffAccess([...sellRead], "canManageLots"),
   fields: {
     lot: (0, import_fields7.relationship)({ ref: "Lot.images" }),
@@ -1436,7 +1466,7 @@ var LotImage = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var LotAddendum = (0, import_core4.list)({
+var LotAddendum = (0, import_core5.list)({
   access: { operation: { query: anyOf(...sellRead), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true },
   fields: {
@@ -1447,7 +1477,7 @@ var LotAddendum = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var ManifestImport = (0, import_core4.list)({
+var ManifestImport = (0, import_core5.list)({
   access: { operation: { query: can("canManageLots"), create: denyAll, update: denyAll, delete: can("canManageLots") } },
   ui: { hideCreate: true, listView: { initialColumns: ["originalFilename", "status", "rowCount", "validCount", "errorCount", "lot", "createdAt"] } },
   fields: {
@@ -1470,7 +1500,7 @@ var ManifestImport = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var ManifestMapping = (0, import_core4.list)({
+var ManifestMapping = (0, import_core5.list)({
   access: staffAccess("canManageLots", "canManageLots"),
   fields: {
     name: (0, import_fields7.text)({ validation: { isRequired: true } }),
@@ -1478,7 +1508,7 @@ var ManifestMapping = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var Bid = (0, import_core4.list)({
+var Bid = (0, import_core5.list)({
   access: { operation: { query: anyOf("canManageLots", "canAwardLots", "canViewReports"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, hideDelete: true, listView: { initialColumns: ["lot", "company", "amountMinor", "status", "source", "submittedAt"] } },
   fields: {
@@ -1509,7 +1539,7 @@ var Bid = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var BidLine = (0, import_core4.list)({
+var BidLine = (0, import_core5.list)({
   access: { operation: { query: anyOf("canManageLots", "canAwardLots"), create: denyAll, update: denyAll, delete: denyAll } },
   fields: {
     bid: (0, import_fields7.relationship)({ ref: "Bid.lines" }),
@@ -1520,7 +1550,7 @@ var BidLine = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var Award = (0, import_core4.list)({
+var Award = (0, import_core5.list)({
   access: { operation: { query: anyOf("canManageLots", "canAwardLots", "canManagePayments", "canViewReports"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, listView: { initialColumns: ["lot", "company", "amountMinor", "status", "isBelowReserve", "awardedAt"] } },
   fields: {
@@ -1539,7 +1569,7 @@ var Award = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var AwardLine = (0, import_core4.list)({
+var AwardLine = (0, import_core5.list)({
   access: { operation: { query: anyOf("canManageLots", "canAwardLots"), create: denyAll, update: denyAll, delete: denyAll } },
   fields: {
     award: (0, import_fields7.relationship)({ ref: "Award.lines" }),
@@ -1552,7 +1582,7 @@ var AwardLine = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var Order = (0, import_core4.list)({
+var Order = (0, import_core5.list)({
   access: staffAccess([...sellRead], ["canManageLots", "canDispatch", "canManagePayments"], { create: false, delete: false }),
   ui: { labelField: "orderNumber", listView: { initialColumns: ["orderNumber", "company", "lot", "status", "paymentDueAt", "releaseMethod", "preferredPickupDate"] } },
   fields: {
@@ -1591,7 +1621,7 @@ var Order = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var OrderLine = (0, import_core4.list)({
+var OrderLine = (0, import_core5.list)({
   access: { operation: { query: anyOf(...sellRead), create: denyAll, update: denyAll, delete: denyAll } },
   fields: {
     order: (0, import_fields7.relationship)({ ref: "Order.lines" }),
@@ -1610,7 +1640,7 @@ var OrderLine = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var DockAppointment = (0, import_core4.list)({
+var DockAppointment = (0, import_core5.list)({
   access: staffAccess([...sellRead, "canManageJobs", "canReceive"], false),
   ui: { hideCreate: true, listView: { initialColumns: ["startsAt", "facility", "order", "job", "driverName", "status"] } },
   fields: {
@@ -1626,7 +1656,7 @@ var DockAppointment = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var Claim = (0, import_core4.list)({
+var Claim = (0, import_core5.list)({
   access: staffAccess([...sellRead], false),
   ui: { hideCreate: true, labelField: "claimNumber", listView: { initialColumns: ["claimNumber", "order", "company", "reason", "status", "requestedAmountMinor", "approvedAmountMinor"] } },
   fields: {
@@ -1649,7 +1679,7 @@ var Claim = (0, import_core4.list)({
     ...trackingFields
   }
 });
-var ClaimPhoto = (0, import_core4.list)({
+var ClaimPhoto = (0, import_core5.list)({
   access: staffAccess([...sellRead], "canManageLots"),
   fields: {
     claim: (0, import_fields7.relationship)({ ref: "Claim.photos" }),
@@ -1681,11 +1711,11 @@ var sellSideLists = {
 };
 
 // features/keystone/models/money.ts
-var import_core5 = require("@keystone-6/core");
+var import_core6 = require("@keystone-6/core");
 var import_fields9 = require("@keystone-6/core/fields");
 var moneyRead = ["canManagePayments", "canRefund", "canManageSettlements", "canManageLots", "canAwardLots", "canManageClients", "canViewReports"];
 var INVOICE_STATUSES = ["open", "partially_paid", "paid", "partially_refunded", "refunded", "void"];
-var Invoice = (0, import_core5.list)({
+var Invoice = (0, import_core6.list)({
   access: staffAccess([...moneyRead], false),
   ui: { hideCreate: true, hideDelete: true, labelField: "invoiceNumber", listView: { initialColumns: ["invoiceNumber", "kind", "buyerCompany", "clientOrganization", "status", "totalMinor", "paidMinor", "dueAt"] } },
   fields: {
@@ -1708,7 +1738,7 @@ var Invoice = (0, import_core5.list)({
     paidMinor: (0, import_fields9.integer)({ defaultValue: 0 }),
     refundedMinor: (0, import_fields9.integer)({ defaultValue: 0 }),
     balanceMinor: (0, import_fields9.virtual)({
-      field: import_core5.graphql.field({ type: import_core5.graphql.Int, resolve: (item) => Math.max(0, (item.totalMinor ?? 0) - (item.paidMinor ?? 0)) })
+      field: import_core6.graphql.field({ type: import_core6.graphql.Int, resolve: (item) => Math.max(0, (item.totalMinor ?? 0) - (item.paidMinor ?? 0)) })
     }),
     currencyCode: (0, import_fields9.text)({ defaultValue: "USD" }),
     issuedAt: (0, import_fields9.timestamp)(),
@@ -1727,7 +1757,7 @@ var Invoice = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var InvoiceLine = (0, import_core5.list)({
+var InvoiceLine = (0, import_core6.list)({
   access: { operation: { query: anyOf(...moneyRead), create: denyAll, update: denyAll, delete: denyAll } },
   fields: {
     invoice: (0, import_fields9.relationship)({ ref: "Invoice.lines" }),
@@ -1740,7 +1770,7 @@ var InvoiceLine = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var PaymentProvider = (0, import_core5.list)({
+var PaymentProvider = (0, import_core6.list)({
   access: staffAccess(["canManagePayments", "canManageSettings"], ["canManageSettings", "canManagePayments"], { delete: false }),
   ui: { listView: { initialColumns: ["name", "code", "isInstalled"] } },
   fields: {
@@ -1762,7 +1792,7 @@ var PaymentProvider = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var PaymentSession = (0, import_core5.list)({
+var PaymentSession = (0, import_core6.list)({
   access: { operation: { query: anyOf("canManagePayments", "canRefund"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, listView: { initialColumns: ["invoice", "method", "status", "amountMinor", "providerPaymentId", "createdAt"] } },
   fields: {
@@ -1786,7 +1816,7 @@ var PaymentSession = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var PaymentWebhookEvent = (0, import_core5.list)({
+var PaymentWebhookEvent = (0, import_core6.list)({
   access: { operation: { query: can("canManagePayments"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, listView: { initialColumns: ["providerCode", "providerEventId", "eventType", "processedAt"] } },
   fields: {
@@ -1800,7 +1830,7 @@ var PaymentWebhookEvent = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var Payment = (0, import_core5.list)({
+var Payment = (0, import_core6.list)({
   access: { operation: { query: anyOf(...moneyRead), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, listView: { initialColumns: ["invoice", "method", "amountMinor", "status", "bankReference", "reportedAt", "confirmedAt"] } },
   fields: {
@@ -1822,7 +1852,7 @@ var Payment = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var Refund = (0, import_core5.list)({
+var Refund = (0, import_core6.list)({
   access: { operation: { query: anyOf(...moneyRead), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, listView: { initialColumns: ["invoice", "payment", "amountMinor", "status", "reason", "createdAt"] } },
   fields: {
@@ -1839,7 +1869,7 @@ var Refund = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var Notification = (0, import_core5.list)({
+var Notification = (0, import_core6.list)({
   access: { operation: { query: can("canAccessDashboard"), create: denyAll, update: denyAll, delete: can("canManageSettings") } },
   ui: { hideCreate: true, listView: { initialColumns: ["createdAt", "user", "type", "title", "emailStatus"] } },
   fields: {
@@ -1855,7 +1885,7 @@ var Notification = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var AuditEvent = (0, import_core5.list)({
+var AuditEvent = (0, import_core6.list)({
   access: { operation: { query: anyOf("canViewReports", "canManageSettings", "canIssueCertificates"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, hideDelete: true, listView: { initialColumns: ["occurredAt", "actorLabel", "action", "entityType", "entityId", "reason"] } },
   fields: {
@@ -1872,7 +1902,7 @@ var AuditEvent = (0, import_core5.list)({
     ...trackingFields
   }
 });
-var CommandReceipt = (0, import_core5.list)({
+var CommandReceipt = (0, import_core6.list)({
   access: { operation: { query: can("canViewReports"), create: denyAll, update: denyAll, delete: denyAll } },
   ui: { hideCreate: true, hideDelete: true, listView: { initialColumns: ["eventKey", "eventType", "aggregateType", "occurredAt"] } },
   fields: {
@@ -1892,7 +1922,7 @@ var CommandReceipt = (0, import_core5.list)({
 var moneyLists = { Invoice, InvoiceLine, PaymentProvider, PaymentSession, PaymentWebhookEvent, Payment, Refund, Notification, AuditEvent, CommandReceipt };
 
 // features/keystone/models/OAuthApp.ts
-var import_core6 = require("@keystone-6/core");
+var import_core7 = require("@keystone-6/core");
 var import_fields11 = require("@keystone-6/core/fields");
 
 // features/keystone/mcp-oauth/core.ts
@@ -1927,7 +1957,7 @@ function storedScopes(value) {
 }
 
 // features/keystone/models/OAuthApp.ts
-var OAuthApp = (0, import_core6.list)({
+var OAuthApp = (0, import_core7.list)({
   access: {
     operation: {
       query: permissions.canManageUsers,
@@ -2048,12 +2078,12 @@ var OAuthApp = (0, import_core6.list)({
 });
 
 // features/keystone/models/OAuthToken.ts
-var import_core8 = require("@keystone-6/core");
+var import_core9 = require("@keystone-6/core");
 var import_fields12 = require("@keystone-6/core/fields");
 var digestTokenInput = {
   resolveInput: ({ resolvedData, fieldKey }) => resolvedData[fieldKey] ? digestToken(resolvedData[fieldKey]) : resolvedData[fieldKey]
 };
-var OAuthToken = (0, import_core8.list)({
+var OAuthToken = (0, import_core9.list)({
   access: {
     operation: {
       query: permissions.canManageUsers,
@@ -2203,10 +2233,89 @@ var import_graphql = require("graphql");
 // features/keystone/lib/services.ts
 var import_node_crypto3 = require("node:crypto");
 var import_nodemailer = require("nodemailer");
+
+// features/keystone/lib/rules/money.ts
+function bps(amountMinor, basisPoints) {
+  return Math.round(amountMinor * basisPoints / 1e4);
+}
+function invoiceTotals(lines) {
+  const sum = (kinds) => lines.filter((l) => kinds.includes(l.kind)).reduce((s, l) => s + l.totalMinor, 0);
+  const subtotalMinor = sum(["item", "service"]);
+  const premiumMinor = sum(["premium"]);
+  const taxMinor = sum(["tax"]);
+  const freightMinor = sum(["freight"]);
+  const feeMinor = sum(["card_fee"]);
+  const otherMinor = sum(["storage", "adjustment"]);
+  return { subtotalMinor, premiumMinor, taxMinor, freightMinor, feeMinor, otherMinor, totalMinor: subtotalMinor + premiumMinor + taxMinor + freightMinor + feeMinor + otherMinor };
+}
+function awardInvoiceLines(input) {
+  const lines = input.items.map((i) => ({ kind: "item", ...i }));
+  const subtotal = input.items.reduce((s, i) => s + i.totalMinor, 0);
+  const premium = bps(subtotal, input.premiumBps);
+  if (premium > 0) lines.push({ kind: "premium", description: `Buyer's premium (${input.premiumBps / 100}%)`, quantity: 1, unitPriceMinor: premium, totalMinor: premium });
+  const exempt = input.taxStatus === "exempt_resale" || input.taxStatus === "export" || input.exported;
+  const tax = exempt ? 0 : bps(subtotal + premium, input.taxBps);
+  if (tax > 0) lines.push({ kind: "tax", description: `Sales tax (${input.taxBps / 100}%)`, quantity: 1, unitPriceMinor: tax, totalMinor: tax });
+  if (input.freightMinor && input.freightMinor > 0) lines.push({ kind: "freight", description: "Freight", quantity: 1, unitPriceMinor: input.freightMinor, totalMinor: input.freightMinor });
+  return { lines, taxExempt: exempt, taxExemptReason: exempt ? input.exported || input.taxStatus === "export" ? "export" : "resale certificate" : "" };
+}
+function cardFee(amountMinor, feeBps) {
+  return amountMinor > 0 ? bps(amountMinor, feeBps) : 0;
+}
+function invoiceStatusFor(input) {
+  if (input.voided) return "void";
+  if (input.refundedMinor > 0 && input.refundedMinor >= input.paidMinor && input.paidMinor > 0) return "refunded";
+  if (input.refundedMinor > 0) return "partially_refunded";
+  if (input.paidMinor >= input.totalMinor && input.totalMinor > 0) return "paid";
+  if (input.totalMinor === 0) return "paid";
+  if (input.paidMinor > 0) return "partially_paid";
+  return "open";
+}
+function refundProblem(input) {
+  if (!Number.isSafeInteger(input.requestedMinor) || input.requestedMinor <= 0) return "Enter an amount greater than zero.";
+  const refundable = input.capturedMinor - input.alreadyRefundedMinor;
+  if (input.requestedMinor > refundable) return `At most ${refundable} can be refunded on this payment.`;
+  return null;
+}
+function restockingFee(awardMinor, feeBps) {
+  return bps(awardMinor, feeBps);
+}
+function strikeOutcome(currentStrikes, strikesBeforeSuspension) {
+  const strikes = currentStrikes + 1;
+  return { strikes, suspend: strikes >= strikesBeforeSuspension };
+}
+function settlementTotals(lines) {
+  const fees = lines.filter((l) => l.kind === "service_fee").reduce((s, l) => s + l.grossMinor, 0);
+  const share = lines.filter((l) => l.kind !== "service_fee").reduce((s, l) => s + l.clientAmountMinor, 0);
+  return { feesTotalMinor: fees, clientShareTotalMinor: share, netMinor: share - fees };
+}
+function formatMinor(minor, currency = "USD") {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format((minor ?? 0) / 100);
+}
+
+// features/keystone/lib/services.ts
 async function getSettings(db) {
   const existing = await db.storeSettings.findUnique({ where: { id: 1 } });
   if (existing) return existing;
   return db.storeSettings.upsert({ where: { id: 1 }, create: { id: 1 }, update: {} });
+}
+async function moneyText(db, minor) {
+  const settings = await getSettings(db);
+  return formatMinor(minor, settings.currencyCode || "USD");
+}
+var signedInOrigin = "";
+async function siteBase(db, context) {
+  const settings = await getSettings(db);
+  const saved = cleanSiteUrl(settings.storefrontUrl);
+  if (context) await noteRequestOrigin({ prisma: db, req: context.req, session: context.session });
+  return saved || signedInOrigin;
+}
+async function noteRequestOrigin(context) {
+  const session = context.session;
+  if (session?.data?.kind === "staff" && session?.data?.role?.canAccessDashboard) {
+    const origin = requestOrigin(context);
+    if (origin) signedInOrigin = origin;
+  }
 }
 var MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 var ALLOWED_TYPES = /^(image\/(jpeg|png|webp|gif)|application\/pdf|text\/csv|text\/plain|application\/vnd\.ms-excel|application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|application\/octet-stream|application\/xml|text\/xml)$/;
@@ -2268,16 +2377,12 @@ function smtpConfig(settings) {
 async function notify(tx, input) {
   const settings = await getSettings(tx);
   const configured = Boolean(smtpConfig(settings));
-  for (const userId of [...new Set(input.userIds.filter(Boolean))]) {
-    const dedupeKey = input.dedupeKey ? `${input.dedupeKey}:${userId}` : null;
-    if (dedupeKey) {
-      const exists = await tx.notification.findUnique({ where: { dedupeKey }, select: { id: true } });
-      if (exists) continue;
-    }
-    await tx.notification.create({
-      data: { userId, type: input.type, title: input.title, body: input.body, link: input.link ?? "", dedupeKey, emailStatus: configured ? "queued" : "skipped" }
-    });
-  }
+  const userIds = [...new Set(input.userIds.filter(Boolean))];
+  if (!userIds.length) return;
+  await tx.notification.createMany({
+    data: userIds.map((userId) => ({ userId, type: input.type, title: input.title, body: input.body, link: input.link ?? "", dedupeKey: input.dedupeKey ? `${input.dedupeKey}:${userId}` : null, emailStatus: configured ? "queued" : "skipped" })),
+    skipDuplicates: true
+  });
 }
 async function staffWith(tx, permission) {
   const users = await tx.user.findMany({ where: { kind: "staff", isActive: true, role: { [permission]: true } }, select: { id: true } });
@@ -2302,7 +2407,7 @@ async function deliverPendingEmail(context) {
     const pending = await context.prisma.notification.findMany({ where: { emailStatus: "queued" }, take: 50, orderBy: { createdAt: "asc" }, include: { user: { select: { email: true, name: true } } } });
     if (!pending.length) return;
     const transport = (0, import_nodemailer.createTransport)({ host: smtp.host, port: smtp.port, secure: smtp.port === 465, auth: smtp.user ? { user: smtp.user, pass: smtp.pass } : void 0 });
-    const base = (process.env.SMTP_STORE_LINK || settings.storefrontUrl || "").replace(/\/$/, "");
+    const base = await siteBase(context.prisma, context);
     for (const n of pending) {
       const claimed = await context.prisma.notification.updateMany({ where: { id: n.id, emailStatus: "queued" }, data: { emailStatus: "sent" } });
       if (!claimed.count) continue;
@@ -2478,12 +2583,12 @@ async function reviewBuyerApplication(context, args) {
     }
     const updated = await tx.buyerCompany.update({ where: { id: company.id }, data });
     if (message) await tx.buyerMessage.create({ data: { companyId: company.id, authorId: staffId, body: message, fromStaff: true } });
-    const text8 = {
+    const text9 = {
       approve: ["Your buyer account is approved", `${company.legalName} is approved to bid. Browse the open lots.`],
       request_info: ["We need more information", `Before we can approve ${company.legalName}: ${message}`],
       reject: ["Your buyer application", `We cannot approve ${company.legalName} at this time: ${message}`]
     };
-    if (text8[action]) await notify(tx, { userIds: await companyUsers(tx, company.id), type: `buyer_${action}`, title: text8[action][0], body: text8[action][1], link: action === "approve" ? "/lots" : "/buyer" });
+    if (text9[action]) await notify(tx, { userIds: await companyUsers(tx, company.id), type: `buyer_${action}`, title: text9[action][0], body: text9[action][1], link: action === "approve" ? "/lots" : "/buyer" });
     await audit(tx, { actorId: staffId, action: `buyer.${action}`, entityType: "BuyerCompany", entityId: company.id, before: { status: from }, after: { status: data.status ?? from, taxStatus: updated.taxStatus, spendLimitMinor: updated.spendLimitMinor }, reason: message });
     return updated;
   });
@@ -2566,75 +2671,16 @@ async function messageBuyer(context, args) {
   return result;
 }
 
-// features/keystone/lib/rules/money.ts
-function bps(amountMinor, basisPoints) {
-  return Math.round(amountMinor * basisPoints / 1e4);
-}
-function invoiceTotals(lines) {
-  const sum = (kinds) => lines.filter((l) => kinds.includes(l.kind)).reduce((s, l) => s + l.totalMinor, 0);
-  const subtotalMinor = sum(["item", "service"]);
-  const premiumMinor = sum(["premium"]);
-  const taxMinor = sum(["tax"]);
-  const freightMinor = sum(["freight"]);
-  const feeMinor = sum(["card_fee"]);
-  const otherMinor = sum(["storage", "adjustment"]);
-  return { subtotalMinor, premiumMinor, taxMinor, freightMinor, feeMinor, otherMinor, totalMinor: subtotalMinor + premiumMinor + taxMinor + freightMinor + feeMinor + otherMinor };
-}
-function awardInvoiceLines(input) {
-  const lines = input.items.map((i) => ({ kind: "item", ...i }));
-  const subtotal = input.items.reduce((s, i) => s + i.totalMinor, 0);
-  const premium = bps(subtotal, input.premiumBps);
-  if (premium > 0) lines.push({ kind: "premium", description: `Buyer's premium (${input.premiumBps / 100}%)`, quantity: 1, unitPriceMinor: premium, totalMinor: premium });
-  const exempt = input.taxStatus === "exempt_resale" || input.taxStatus === "export" || input.exported;
-  const tax = exempt ? 0 : bps(subtotal + premium, input.taxBps);
-  if (tax > 0) lines.push({ kind: "tax", description: `Sales tax (${input.taxBps / 100}%)`, quantity: 1, unitPriceMinor: tax, totalMinor: tax });
-  if (input.freightMinor && input.freightMinor > 0) lines.push({ kind: "freight", description: "Freight", quantity: 1, unitPriceMinor: input.freightMinor, totalMinor: input.freightMinor });
-  return { lines, taxExempt: exempt, taxExemptReason: exempt ? input.exported || input.taxStatus === "export" ? "export" : "resale certificate" : "" };
-}
-function cardFee(amountMinor, feeBps) {
-  return amountMinor > 0 ? bps(amountMinor, feeBps) : 0;
-}
-function invoiceStatusFor(input) {
-  if (input.voided) return "void";
-  if (input.refundedMinor > 0 && input.refundedMinor >= input.paidMinor && input.paidMinor > 0) return "refunded";
-  if (input.refundedMinor > 0) return "partially_refunded";
-  if (input.paidMinor >= input.totalMinor && input.totalMinor > 0) return "paid";
-  if (input.totalMinor === 0) return "paid";
-  if (input.paidMinor > 0) return "partially_paid";
-  return "open";
-}
-function refundProblem(input) {
-  if (!Number.isSafeInteger(input.requestedMinor) || input.requestedMinor <= 0) return "Enter an amount greater than zero.";
-  const refundable = input.capturedMinor - input.alreadyRefundedMinor;
-  if (input.requestedMinor > refundable) return `At most ${refundable} can be refunded on this payment.`;
-  return null;
-}
-function restockingFee(awardMinor, feeBps) {
-  return bps(awardMinor, feeBps);
-}
-function strikeOutcome(currentStrikes, strikesBeforeSuspension) {
-  const strikes = currentStrikes + 1;
-  return { strikes, suspend: strikes >= strikesBeforeSuspension };
-}
-function settlementTotals(lines) {
-  const fees = lines.filter((l) => l.kind === "service_fee").reduce((s, l) => s + l.grossMinor, 0);
-  const share = lines.filter((l) => l.kind !== "service_fee").reduce((s, l) => s + l.clientAmountMinor, 0);
-  return { feesTotalMinor: fees, clientShareTotalMinor: share, netMinor: share - fees };
-}
-function formatMinor(minor, currency = "USD") {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format((minor ?? 0) / 100);
-}
-
 // features/keystone/lib/pdf.ts
 var import_pdf_lib = require("pdf-lib");
 var MARGIN = 48;
 var PAGE = [612, 792];
-function safe(text8) {
-  return String(text8 ?? "").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, "-").replace(/\u2026/g, "...").replace(/[^\x20-\x7e\xa0-\xff\n]/g, "?");
+function safe(text9) {
+  return String(text9 ?? "").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, "-").replace(/\u2026/g, "...").replace(/[^\x20-\x7e\xa0-\xff\n]/g, "?");
 }
-function wrap(text8, font, size, width) {
+function wrap(text9, font, size, width) {
   const lines = [];
-  for (const paragraph of safe(text8).split("\n")) {
+  for (const paragraph of safe(text9).split("\n")) {
     let line = "";
     for (const word of paragraph.split(/\s+/)) {
       const next = line ? `${line} ${word}` : word;
@@ -2647,8 +2693,8 @@ function wrap(text8, font, size, width) {
   }
   return lines;
 }
-function clip(text8, font, size, width) {
-  let value = safe(text8);
+function clip(text9, font, size, width) {
+  let value = safe(text9);
   if (font.widthOfTextAtSize(value, size) <= width) return value;
   while (value.length > 1 && font.widthOfTextAtSize(`${value}...`, size) > width) value = value.slice(0, -1);
   return `${value}...`;
@@ -2712,10 +2758,10 @@ async function renderPdf(input) {
       const drawRow = (cells, f, size) => {
         let x = MARGIN;
         cells.forEach((c, i) => {
-          const text8 = clip(c ?? "", f, size, cols[i] - 6);
+          const text9 = clip(c ?? "", f, size, cols[i] - 6);
           const right = block.align?.[i] === "right";
-          const tw = f.widthOfTextAtSize(text8, size);
-          page.drawText(text8, { x: right ? x + cols[i] - 4 - tw : x, y, size, font: f });
+          const tw = f.widthOfTextAtSize(text9, size);
+          page.drawText(text9, { x: right ? x + cols[i] - 4 - tw : x, y, size, font: f });
           x += cols[i];
         });
       };
@@ -2759,8 +2805,8 @@ async function renderPdf(input) {
   }
   const pages = doc2.getPages();
   pages.forEach((p, i) => {
-    const text8 = safe(`${input.footer ? `${input.footer}   ` : ""}Page ${i + 1} of ${pages.length}`);
-    p.drawText(text8, { x: MARGIN, y: MARGIN - 20, size: 8, font, color: grey });
+    const text9 = safe(`${input.footer ? `${input.footer}   ` : ""}Page ${i + 1} of ${pages.length}`);
+    p.drawText(text9, { x: MARGIN, y: MARGIN - 20, size: 8, font, color: grey });
   });
   return Buffer.from(await doc2.save());
 }
@@ -3186,7 +3232,7 @@ async function reportBankTransfer(context, args) {
     const current = await tx.invoice.findUnique({ where: { id: invoice.id } });
     if (!["open", "partially_paid"].includes(current.status)) fail("This invoice is not open for payment.");
     const created = await tx.payment.create({ data: { invoiceId: invoice.id, method: "wire", amountMinor: amount, status: "reported", bankReference: reference, paidOn: str(args.date, 10), reportedById: user.id, reportedAt: /* @__PURE__ */ new Date() } });
-    await notify(tx, { userIds: await staffWith(tx, "canManagePayments"), type: "transfer_reported", title: `Transfer reported on ${current.invoiceNumber}`, body: `${user.email} reported a transfer of ${(amount / 100).toFixed(2)} with reference ${reference}. Confirm it against the bank statement.`, link: "/dashboard/platform/payments" });
+    await notify(tx, { userIds: await staffWith(tx, "canManagePayments"), type: "transfer_reported", title: `Transfer reported on ${current.invoiceNumber}`, body: `${user.email} reported a transfer of ${await moneyText(tx, amount)} with reference ${reference}. Confirm it against the bank statement.`, link: "/dashboard/platform/payments" });
     await audit(tx, { actorId: user.id, action: "payment.reported", entityType: "Invoice", entityId: invoice.id, after: { amountMinor: amount, reference } });
     return created;
   });
@@ -3521,16 +3567,15 @@ async function sendLotReminders(context, now) {
   for (const w of windows) {
     const lots = await context.prisma.lot.findMany({ where: { status: "open", [w.field]: null, closesAt: { lte: new Date(now.getTime() + w.hours * 36e5), gt: now } }, select: { id: true, lotNumber: true, title: true, categoryId: true }, take: 50 });
     for (const lot of lots) {
-      const claimed = await context.prisma.lot.updateMany({ where: { id: lot.id, [w.field]: null }, data: { [w.field]: now } });
-      if (!claimed.count) continue;
       await context.prisma.$transaction(async (tx) => {
+        const claimed = await tx.lot.updateMany({ where: { id: lot.id, status: "open", [w.field]: null }, data: { [w.field]: now } });
+        if (!claimed.count) return;
         const bidders = await tx.bid.findMany({ where: { lotId: lot.id }, select: { companyId: true }, distinct: ["companyId"] });
         const bidderIds = new Set(bidders.map((b) => b.companyId));
-        const interested = await tx.buyerCompany.findMany({ where: { status: "approved", ...lot.categoryId ? { categoriesOfInterest: { some: { id: lot.categoryId } } } : {} }, select: { id: true } });
-        const users = [];
-        for (const c of interested) if (!bidderIds.has(c.id)) users.push(...await companyUsers(tx, c.id));
+        const recipients = await tx.user.findMany({ where: { isActive: true, buyerCompany: { status: "approved", id: { notIn: [...bidderIds] }, ...lot.categoryId ? { categoriesOfInterest: { some: { id: lot.categoryId } } } : {} } }, select: { id: true } });
+        const users = recipients.map((u) => u.id);
         await notify(tx, { userIds: users, type: "lot_closing", title: `${lot.lotNumber} closes in ${w.hours} hour${w.hours === 1 ? "" : "s"}`, body: `${lot.title} closes soon.`, link: `/lots/${lot.lotNumber}`, dedupeKey: `lot-reminder-${w.hours}:${lot.id}` });
-      });
+      }, { timeout: 2e4 });
     }
   }
 }
@@ -3584,7 +3629,7 @@ async function publishLot(context, args) {
 }
 async function publishSaleEvent(context, args) {
   const staffId = context.session.itemId;
-  const event = await context.prisma.saleEvent.findUnique({ where: { id: args.saleEventId }, include: { lots: { select: { id: true, status: true } } } });
+  const event = await context.prisma.saleEvent.findUnique({ where: { id: str(args.saleEventId, 60) }, include: { lots: { select: { id: true, status: true } } } });
   if (!event) fail("Sale event not found.");
   if (event.status === "closed") fail("This sale event is closed.");
   const drafts = event.lots.filter((l) => l.status === "draft");
@@ -3713,9 +3758,9 @@ async function placeBidCore(context, input) {
       }
       if (lot.format === "open_auction") {
         const min = minimumOpenBid(lot);
-        if (amount < min) fail(`Your bid must be at least ${(min / 100).toFixed(2)}.`);
+        if (amount < min) fail(`Your bid must be at least ${await moneyText(tx, min)}.`);
       } else if (lot.openingBidMinor && amount < lot.openingBidMinor) {
-        fail(`The minimum bid is ${(lot.openingBidMinor / 100).toFixed(2)}.`);
+        fail(`The minimum bid is ${await moneyText(tx, lot.openingBidMinor)}.`);
       }
       const { settings } = await assertMayBid(tx, { companyId: input.companyId, userId: input.userId, lotId: lot.id, amountMinor: amount, skipTerms: input.skipTerms });
       const previous = await tx.bid.findFirst({ where: { lotId: lot.id, companyId: input.companyId, status: "active" } });
@@ -3751,7 +3796,7 @@ async function placeBidCore(context, input) {
           await tx.lot.update({ where: { id: lot.id }, data: { closesAt: extended, extensionCount: (lot.extensionCount ?? 0) + 1 } });
         }
         if (leaderBefore && leaderBefore.companyId !== input.companyId) {
-          await notify(tx, { userIds: await companyUsers(tx, leaderBefore.companyId), type: "outbid", title: `You have been outbid on ${lot.lotNumber}`, body: `${lot.title}: the high bid is now ${(amount / 100).toFixed(2)}.`, link: `/lots/${lot.lotNumber}` });
+          await notify(tx, { userIds: await companyUsers(tx, leaderBefore.companyId), type: "outbid", title: `You have been outbid on ${lot.lotNumber}`, body: `${lot.title}: the high bid is now ${await moneyText(tx, amount)}.`, link: `/lots/${lot.lotNumber}` });
         }
       }
       await audit(tx, { actorId: input.userId, action: input.source === "staff_entry" ? "bid.entered_by_staff" : "bid.placed", entityType: "Lot", entityId: lot.id, after: { bidId: bid.id, companyId: input.companyId, source: input.source, ...lot.format === "sealed_bid" ? {} : { amountMinor: amount } }, ipAddress: clientIp(context) });
@@ -3884,7 +3929,7 @@ async function createAwardRecords(tx, input) {
     for (let i = 0; i < own.length; i++) await tx.asset.update({ where: { id: own[i].id }, data: { soldPriceMinor: i === own.length - 1 ? l.totalMinor - each * (own.length - 1) : each } });
   }
   for (const a of assets) await tx.custodyEvent.create({ data: { assetId: a.id, type: "allocated", actorId: input.actorId, actorName: input.actorId ? "" : "System", occurredAt: now, notes: `Sold on ${input.lot.lotNumber}, order ${orderNumber}` } });
-  await notify(tx, { userIds: await companyUsers(tx, company.id), type: "lot_won", title: `You won ${input.lot.lotNumber}`, body: `${input.lot.title}: invoice ${invoiceNumber} for ${(invoice.totalMinor / 100).toFixed(2)} is due ${dueAt.toDateString()}.`, link: `/buyer/invoices/${invoiceNumber}` });
+  await notify(tx, { userIds: await companyUsers(tx, company.id), type: "lot_won", title: `You won ${input.lot.lotNumber}`, body: `${input.lot.title}: invoice ${invoiceNumber} for ${await moneyText(tx, invoice.totalMinor)} is due ${dueAt.toDateString()}.`, link: `/buyer/invoices/${invoiceNumber}` });
   await audit(tx, { actorId: input.actorId, action: "lot.awarded", entityType: "Lot", entityId: input.lot.id, after: { awardId: award.id, companyId: company.id, amountMinor: total, orderNumber, invoiceNumber, isBelowReserve: input.isBelowReserve }, reason: input.reason });
   return { awardId: award.id, orderId: order.id, orderNumber, invoiceNumber };
 }
@@ -4106,6 +4151,7 @@ async function removeAssetsFromLot(context, args) {
   });
 }
 async function lotBidBoard(context, args) {
+  if (!str(args.lotId, 60)) fail("Choose a lot.");
   await advanceLotClock(context, args.lotId);
   const lot = await context.prisma.lot.findUnique({ where: { id: str(args.lotId, 60) }, include: { lines: { orderBy: { lineNumber: "asc" } } } });
   if (!lot) fail("Lot not found.");
@@ -4383,7 +4429,7 @@ async function setDockAppointmentStatus(context, args) {
   return result;
 }
 async function dockDay(context, args) {
-  const facility = await context.prisma.facility.findUnique({ where: { id: args.facilityId } });
+  const facility = await context.prisma.facility.findUnique({ where: { id: str(args.facilityId, 60) } });
   if (!facility) fail("Facility not found.");
   const day = /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const tz = (await getSettings(context.prisma)).timezone;
@@ -4469,7 +4515,7 @@ async function resolveClaim(context, args) {
         for (const id of ids) await tx.custodyEvent.create({ data: { assetId: id, type: "received", actorId: context.session.itemId, occurredAt: /* @__PURE__ */ new Date(), notes: `Returned on claim ${claim.claimNumber}` } });
       }
       const updated = await tx.claim.update({ where: { id: claim.id }, data: { status: "resolved", resolvedAt: /* @__PURE__ */ new Date() } });
-      await notify(tx, { userIds: await companyUsers(tx, claim.companyId), type: "claim_approved", title: `Claim ${claim.claimNumber} approved`, body: `We approved ${formatMinor(amount)} on your claim${refund?.status === "succeeded" ? " and sent the refund" : ""}.`, link: `/buyer/orders/${claim.order.orderNumber}` });
+      await notify(tx, { userIds: await companyUsers(tx, claim.companyId), type: "claim_approved", title: `Claim ${claim.claimNumber} approved`, body: `We approved ${await moneyText(tx, amount)} on your claim${refund?.status === "succeeded" ? " and sent the refund" : ""}.`, link: `/buyer/orders/${claim.order.orderNumber}` });
       await audit(tx, { actorId: context.session.itemId, action: "claim.approved", entityType: "Claim", entityId: claim.id, after: { resolution, amountMinor: amount, refundId: refund?.id } });
       return updated;
     });
@@ -4595,7 +4641,7 @@ async function publishSettlement(context, args) {
       await createInvoice(tx, { kind: "settlement", clientOrganizationId: org.id, jobId: job?.id ?? null, settlementId: s.id, lines: [{ kind: "service", description: `Settlement ${s.settlementNumber}${job ? ` for ${job.jobNumber}` : ""}`, quantity: 1, unitPriceMinor: -updated.netMinor, totalMinor: -updated.netMinor }], billTo: { legalName: org.legalName || org.name, addressLine1: org.addressLine1, city: org.city, region: org.region, postalCode: org.postalCode, countryCode: org.countryCode, email: org.billingEmail } });
     }
     if (job && job.status === "completed") await tx.job.update({ where: { id: job.id }, data: { status: "settled" } });
-    await notify(tx, { userIds: await organizationUsers(tx, s.organizationId), type: "settlement_published", title: `Settlement ${s.settlementNumber} is ready`, body: updated.netMinor >= 0 ? `We owe you ${formatMinor(updated.netMinor)}. Reply to this email if anything looks wrong.` : `The balance due is ${formatMinor(-updated.netMinor)}; an invoice is on your account.`, link: job ? `/client/jobs/${job.jobNumber}` : "/client" });
+    await notify(tx, { userIds: await organizationUsers(tx, s.organizationId), type: "settlement_published", title: `Settlement ${s.settlementNumber} is ready`, body: updated.netMinor >= 0 ? `We owe you ${await moneyText(tx, updated.netMinor)}. Reply to this email if anything looks wrong.` : `The balance due is ${await moneyText(tx, -updated.netMinor)}; an invoice is on your account.`, link: job ? `/client/jobs/${job.jobNumber}` : "/client" });
     await audit(tx, { actorId: context.session.itemId, action: "settlement.published", entityType: "Settlement", entityId: s.id, after: { netMinor: updated.netMinor } });
     return updated;
   });
@@ -4619,12 +4665,23 @@ async function recordSettlementPayout(context, args) {
     if (s.status !== "published") fail(s.status === "disputed" ? "Resolve the dispute and republish first." : `Settlement is ${s.status}.`);
     if (s.netMinor < 0) fail("The client owes this balance; it closes when their invoice is paid.");
     const updated = await tx.settlement.update({ where: { id: s.id }, data: { status: "paid", payoutMethod: method, payoutReference: reference, paidAt: /* @__PURE__ */ new Date() } });
-    await notify(tx, { userIds: await organizationUsers(tx, s.organizationId), type: "settlement_paid", title: `Settlement ${s.settlementNumber} paid`, body: `${formatMinor(s.netMinor)} sent by ${method} (${reference}).`, link: "/client" });
+    await notify(tx, { userIds: await organizationUsers(tx, s.organizationId), type: "settlement_paid", title: `Settlement ${s.settlementNumber} paid`, body: `${await moneyText(tx, s.netMinor)} sent by ${method} (${reference}).`, link: "/client" });
     await audit(tx, { actorId: context.session.itemId, action: "settlement.paid", entityType: "Settlement", entityId: s.id, after: { method, reference, netMinor: s.netMinor } });
     return updated;
   });
   afterCommit(context);
   return result;
+}
+async function rerenderSettlement(tx, settlementId) {
+  const s = await tx.settlement.findUnique({ where: { id: settlementId } });
+  if (!s?.pdfId) return;
+  const old = await tx.storedFile.findUnique({ where: { id: s.pdfId }, select: { id: true, uploadedById: true, createdAt: true } });
+  const pdf = await settlementPdf(tx, s);
+  const file = await storeFile(tx, { filename: `${s.settlementNumber}.pdf`, mimeType: "application/pdf", bytes: pdf, purpose: "settlement", ownerClientOrganizationId: s.organizationId, uploadedById: old?.uploadedById ?? null });
+  const at = s.publishedAt ?? old?.createdAt ?? /* @__PURE__ */ new Date();
+  await tx.storedFile.update({ where: { id: file.id }, data: { createdAt: at, updatedAt: at } });
+  await tx.settlement.update({ where: { id: s.id }, data: { pdfId: file.id, updatedAt: s.updatedAt } });
+  if (old) await tx.storedFile.delete({ where: { id: old.id } });
 }
 
 // features/keystone/domain/documents.ts
@@ -4660,6 +4717,7 @@ async function staffInvoicePdf(context, args) {
 async function orderDocumentPdf(db, orderId, kind) {
   const settings = await getSettings(db);
   const order = await db.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: "asc" } }, company: true, lot: { include: { facility: true } } } });
+  if (!order) fail("Order not found.");
   const f = order.lot?.facility;
   const from = f ? [f.name, f.addressLine1, [f.city, f.region, f.postalCode].filter(Boolean).join(" "), f.countryCode].filter(Boolean).join("\n") : settings.businessName;
   const to = [order.company.legalName, order.company.addressLine1, [order.company.city, order.company.region, order.company.postalCode].filter(Boolean).join(" "), order.company.countryCode].filter(Boolean).join("\n");
@@ -5157,11 +5215,12 @@ var MANIFEST_FIELDS = {
   partNumber: ["part number", "part #", "p/n", "pn", "sku", "mpn"],
   description: ["description", "desc", "item", "item description", "product"],
   serial: ["serial", "serial number", "serial #", "s/n", "sn", "service tag"],
+  // Spec columns: our exports write the plain label ("RAM (GB)"); older files used the key ("ramGb"). Both import.
   cpu: ["cpu", "processor", "proc"],
-  ramGb: ["ram", "memory", "ram gb", "memory gb"],
-  storageGb: ["storage", "hdd", "ssd", "drive", "storage gb", "hdd size"],
-  storageType: ["storage type", "drive type"],
-  screenIn: ["screen", "screen size", "display"],
+  ramGb: ["ram", "memory", "ram gb", "memory gb", "ram (gb)", "ramgb"],
+  storageGb: ["storage", "hdd", "ssd", "drive", "storage gb", "hdd size", "storage (gb)", "storagegb"],
+  storageType: ["storage type", "drive type", "storagetype"],
+  screenIn: ["screen", "screen size", "display", "screen (in)", "screenin"],
   cosmeticGrade: ["cosmetic", "cosmetic grade", "grade", "condition"],
   functionalGrade: ["functional", "functional grade", "test result", "tested", "status"],
   quantity: ["qty", "quantity", "units", "count", "pcs"],
@@ -5170,6 +5229,16 @@ var MANIFEST_FIELDS = {
   notes: ["notes", "comments", "remarks"],
   assetTag: ["asset tag", "client tag", "tag"]
 };
+var SPEC_LABELS = { cpu: "Processor", ramGb: "RAM (GB)", storageGb: "Storage (GB)", storageType: "Storage type", screenIn: "Screen (in)" };
+function specLabel(key) {
+  if (SPEC_LABELS[key]) return SPEC_LABELS[key];
+  const words = key.replace(/[_-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim().toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : key;
+}
+function specKeysOf(lines) {
+  const found = new Set(lines.flatMap((l) => l.specs && typeof l.specs === "object" ? Object.keys(l.specs) : []));
+  return [...Object.keys(SPEC_LABELS).filter((k) => found.has(k)), ...[...found].filter((k) => !(k in SPEC_LABELS))];
+}
 var normalize = (value) => String(value ?? "").trim().toLowerCase().replace(/[_\s]+/g, " ");
 function detectHeaderRow(rows, fields = MANIFEST_FIELDS) {
   const vocabulary = new Set(Object.values(fields).flat());
@@ -5206,6 +5275,45 @@ function proposeMapping(headers, fields = MANIFEST_FIELDS) {
   return mapping;
 }
 var cell = (row, index) => index == null || index < 0 ? "" : String(row[index] ?? "").trim();
+var NO_IDENTITY = "The row has no description, model or manufacturer.";
+function manifestLineErrors(line, quantityText) {
+  const errors = [];
+  if (!Number.isInteger(line.quantity) || line.quantity < 0) errors.push(`Quantity "${quantityText ?? line.quantity}" is not a whole number.`);
+  else if (line.quantity === 0) errors.push("Quantity is zero.");
+  if (!line.description && !line.model && !line.manufacturer) errors.push(NO_IDENTITY);
+  return errors;
+}
+var text8 = (v, max = 500) => String(v ?? "").trim().slice(0, max);
+function correctManifestRow(row, input) {
+  const before = row.line;
+  const has = (k) => Object.prototype.hasOwnProperty.call(input, k);
+  const pick = (k, max) => has(k) ? text8(input[k], max) : before[k];
+  const serials = has("serials") ? (Array.isArray(input.serials) ? input.serials : String(input.serials ?? "").split(/[,;\n]+/)).map((s) => text8(s, 120)).filter(Boolean) : before.serials;
+  const qtyText = has("quantity") ? text8(input.quantity, 40).replace(/,/g, "") : "";
+  const quantity = has("quantity") ? qtyText ? Number(qtyText) : serials.length || 1 : before.quantity;
+  const unitRaw = has("unit") ? text8(input.unit, 20).toLowerCase() : before.unit;
+  const unit = ["lb", "lbs", "pound", "pounds"].includes(unitRaw) ? "lb" : ["kg", "kgs"].includes(unitRaw) ? "kg" : "each";
+  const manufacturer = pick("manufacturer", 120);
+  const model = pick("model", 120);
+  const typedDescription = pick("description");
+  const line = {
+    ...before,
+    category: pick("category", 120),
+    manufacturer,
+    model,
+    partNumber: pick("partNumber", 120),
+    description: typedDescription || [manufacturer, model].filter(Boolean).join(" "),
+    serials,
+    cosmeticGrade: pick("cosmeticGrade", 40),
+    functionalGrade: pick("functionalGrade", 40),
+    quantity: Number.isFinite(quantity) ? quantity : NaN,
+    unit,
+    notes: pick("notes", 2e3)
+  };
+  const errors = manifestLineErrors({ quantity: line.quantity, description: typedDescription, model, manufacturer }, has("quantity") ? qtyText : void 0);
+  if (Number.isNaN(line.quantity)) line.quantity = 0;
+  return { rowNumber: row.rowNumber, valid: errors.length === 0, errors, edited: true, line };
+}
 function applyManifestMapping(headers, dataRows, mapping, firstRowNumber) {
   const mappedColumns = new Set(Object.values(mapping));
   const out = [];
@@ -5220,11 +5328,11 @@ function applyManifestMapping(headers, dataRows, mapping, firstRowNumber) {
       errors.push(`Quantity "${qtyText}" is not a whole number.`);
       quantity = 0;
     }
-    if (quantity === 0 && !errors.length) errors.push("Quantity is zero.");
     const description = cell(row, mapping.description);
     const model = cell(row, mapping.model);
     const manufacturer = cell(row, mapping.manufacturer);
-    if (!description && !model && !manufacturer) errors.push("The row has no description, model or manufacturer.");
+    if (!errors.length) errors.push(...manifestLineErrors({ quantity, description, model, manufacturer }));
+    else if (!description && !model && !manufacturer) errors.push(NO_IDENTITY);
     const unitRaw = cell(row, mapping.unit).toLowerCase();
     const unit = ["lb", "lbs", "pound", "pounds"].includes(unitRaw) ? "lb" : ["kg", "kgs"].includes(unitRaw) ? "kg" : "each";
     const specs = {};
@@ -5273,10 +5381,10 @@ function neutralizeRows(rows) {
 function parseMoneyCell(value) {
   if (value == null || value === "") return null;
   if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? Math.round(value * 100) : null;
-  const text8 = String(value).replace(/[$,\s]/g, "");
-  if (!text8) return null;
-  if (!/^\d+(\.\d{1,2})?$/.test(text8)) return null;
-  return Math.round(Number(text8) * 100);
+  const text9 = String(value).replace(/[$,\s]/g, "");
+  if (!text9) return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(text9)) return null;
+  return Math.round(Number(text9) * 100);
 }
 var ERASURE_FIELDS = {
   serial: ["serial", "serial number", "drive serial", "disk serial", "s/n", "sn", "serialnumber", "hdd serial", "drive serial number"],
@@ -5288,16 +5396,16 @@ var ERASURE_FIELDS = {
   toolVersion: ["version", "software version", "tool version"]
 };
 function erasureResult(value) {
-  const text8 = String(value ?? "").trim().toLowerCase();
-  if (/^(pass|passed|success|successful|erased|completed|ok|verified)/.test(text8)) return "passed";
-  if (/^(fail|failed|error|aborted|incomplete|not erased)/.test(text8)) return "failed";
+  const text9 = String(value ?? "").trim().toLowerCase();
+  if (/^(pass|passed|success|successful|erased|completed|ok|verified)/.test(text9)) return "passed";
+  if (/^(fail|failed|error|aborted|incomplete|not erased)/.test(text9)) return "failed";
   return null;
 }
 function erasureTechnique(value) {
-  const text8 = String(value ?? "").toLowerCase();
-  if (text8.includes("crypto")) return { method: "purge", technique: "crypto_erase" };
-  if (text8.includes("secure erase") || text8.includes("sanitize") || text8.includes("purge")) return { method: "purge", technique: "secure_erase" };
-  if (text8.includes("block")) return { method: "purge", technique: "block_erase" };
+  const text9 = String(value ?? "").toLowerCase();
+  if (text9.includes("crypto")) return { method: "purge", technique: "crypto_erase" };
+  if (text9.includes("secure erase") || text9.includes("sanitize") || text9.includes("purge")) return { method: "purge", technique: "secure_erase" };
+  if (text9.includes("block")) return { method: "purge", technique: "block_erase" };
   return { method: "clear", technique: "overwrite" };
 }
 
@@ -5584,10 +5692,10 @@ async function exportAssets(context, args) {
   const name = args.jobId ? assets[0]?.job?.jobNumber ?? "job" : "assets";
   return asDownload(`${name}-assets.xlsx`, XLSX_MIME, writeWorkbook([{ name: "Assets", rows: [header, ...rows] }]));
 }
-async function certificatePdf(tx, cert) {
+async function certificatePdf(tx, cert, context) {
   const settings = await getSettings(tx);
   const s = cert.snapshot;
-  const base = (settings.storefrontUrl || "").replace(/\/$/, "");
+  const base = await siteBase(tx, context);
   const blocks = [
     { kind: "title", text: cert.type === "data_destruction" ? "Certificate of Data Destruction" : "Certificate of Recycling" },
     { kind: "pairs", pairs: [["Certificate", cert.certificateNumber], ["Verification code", cert.verificationCode], ["Verify at", `${base}/verify/${cert.verificationCode}`], ["Issued", new Date(cert.issuedAt).toUTCString()], ["Client", s.client.name], ["Job", s.job.jobNumber], ["Collected", s.job.collectedAt ? new Date(s.job.collectedAt).toDateString() : "-"], ["Facility", s.facility ?? "-"]] }
@@ -5665,7 +5773,7 @@ async function issueCertificate(context, args) {
     }
     const snapshot = await certificateSnapshot(tx, job, type, staff?.name ?? "Staff");
     const cert = await tx.certificate.create({ data: { certificateNumber: await nextNumber(tx, "certificate"), type, jobId: job.id, organizationId: job.organizationId, issuedAt: await dbNow(tx), issuedById: context.session.itemId, verificationCode: verificationCode(), snapshot, status: "issued", replacesId: replaces?.id ?? null } });
-    const pdf = await certificatePdf(tx, { ...cert, replacesNumber: replaces?.certificateNumber });
+    const pdf = await certificatePdf(tx, { ...cert, replacesNumber: replaces?.certificateNumber }, context);
     const file = await storeFile(tx, { filename: `${cert.certificateNumber}.pdf`, mimeType: "application/pdf", bytes: pdf, purpose: "certificate", ownerClientOrganizationId: job.organizationId, uploadedById: context.session.itemId });
     const updated = await tx.certificate.update({ where: { id: cert.id }, data: { pdfId: file.id } });
     await notify(tx, { userIds: await organizationUsers(tx, job.organizationId), type: "certificate_issued", title: `${cert.certificateNumber} for ${job.jobNumber}`, body: `Your ${type === "data_destruction" ? "data destruction" : "recycling"} certificate is ready to download.`, link: `/client/jobs/${job.jobNumber}` });
@@ -6312,11 +6420,32 @@ async function validateManifest(context, args) {
   const sheet = readWorkbook(file.bytes, imp.sheetName);
   const headerRow = imp.headerRow ?? 0;
   const headers = sheet.rows[headerRow] ?? [];
-  const rows = applyManifestMapping(headers, sheet.rows.slice(headerRow + 1), imp.mapping ?? {}, headerRow + 2);
-  if (!rows.length) fail("The sheet has no data rows under the header.");
+  const fresh = applyManifestMapping(headers, sheet.rows.slice(headerRow + 1), imp.mapping ?? {}, headerRow + 2);
+  if (!fresh.length) fail("The sheet has no data rows under the header.");
+  const edited = new Map((imp.rows ?? []).filter((r) => r.edited).map((r) => [r.rowNumber, r]));
+  const rows = fresh.map((r) => edited.get(r.rowNumber) ?? r);
   if (rows.length > STORED_ROW_CAP) fail(`A manifest can have at most ${STORED_ROW_CAP.toLocaleString()} lines. Split the file.`);
   const valid = rows.filter((r) => r.valid).length;
   return context.prisma.manifestImport.update({ where: { id: imp.id }, data: { status: "validated", rows, rowCount: rows.length, validCount: valid, errorCount: rows.length - valid } });
+}
+async function editManifestRow(context, args) {
+  const staffId = context.session.itemId;
+  return inTransaction(context, async (tx) => {
+    await lockRow(tx, "ManifestImport", str(args.importId, 60)) || fail("Import not found.");
+    const imp = await tx.manifestImport.findUnique({ where: { id: str(args.importId, 60) } });
+    if (imp.status !== "validated") fail(imp.status === "committed" || imp.status === "discarded" ? `This import is ${imp.status}.` : "Check the rows first, then correct one.");
+    if (!args.line || typeof args.line !== "object" || Array.isArray(args.line)) fail("Send the corrected fields.");
+    const rows = imp.rows ?? [];
+    const index = rows.findIndex((r) => r.rowNumber === Number(args.rowNumber));
+    if (index < 0) fail(`Row ${args.rowNumber} is not in this import.`);
+    const before = rows[index];
+    const after = correctManifestRow(before, args.line);
+    const next = rows.map((r, i) => i === index ? after : r);
+    const valid = next.filter((r) => r.valid).length;
+    const saved = await tx.manifestImport.update({ where: { id: imp.id }, data: { rows: next, validCount: valid, errorCount: next.length - valid } });
+    await audit(tx, { actorId: staffId, action: "manifest.row_corrected", entityType: "ManifestImport", entityId: imp.id, before: { rowNumber: before.rowNumber, valid: before.valid, errors: before.errors, line: before.line }, after: { rowNumber: after.rowNumber, valid: after.valid, errors: after.errors, line: after.line } });
+    return { importId: saved.id, row: after, validCount: saved.validCount, errorCount: saved.errorCount };
+  });
 }
 async function commitManifest(context, args) {
   const staffId = context.session.itemId;
@@ -6384,9 +6513,9 @@ async function importAssets(context, args) {
   return uploadManifest(context, { file: args.file, purpose: "asset_import", targetJobId: job.id });
 }
 function manifestRows(lines) {
-  const specKeys = [...new Set(lines.flatMap((l) => Object.keys(l.specs ?? {})))];
+  const specKeys = specKeysOf(lines);
   const extraKeys = [...new Set(lines.flatMap((l) => Object.keys(l.extra ?? {})))];
-  const header = ["Line", "Category", "Manufacturer", "Model", "Part number", "Description", ...specKeys, "Cosmetic grade", "Functional grade", "Quantity", "Unit", "Serials", "Notes", ...extraKeys];
+  const header = ["Line", "Category", "Manufacturer", "Model", "Part number", "Description", ...specKeys.map(specLabel), "Cosmetic grade", "Functional grade", "Quantity", "Unit", "Serials", "Notes", ...extraKeys];
   const rows = lines.map((l) => [l.lineNumber, l.category?.name ?? "", l.manufacturer, l.model, l.partNumber, l.description, ...specKeys.map((k) => l.specs?.[k] ?? ""), l.cosmeticGrade, l.functionalGrade, l.quantity, l.unit, (Array.isArray(l.serials) ? l.serials : []).join(", "), l.notes, ...extraKeys.map((k) => l.extra?.[k] ?? "")]);
   return { header, rows };
 }
@@ -6411,17 +6540,21 @@ async function staffLotManifest(context, args) {
   const { header, rows } = manifestRows(lot.lines);
   return asDownload(`${lot.lotNumber}-manifest.xlsx`, XLSX_MIME, writeWorkbook([{ name: "Manifest", rows: [header, ...rows] }]));
 }
-function bidSheetRows(lot) {
-  const header = ["Line ID (do not edit)", "Line", "Manufacturer", "Model", "Description", "Grade", "Quantity", "Unit price (USD)", "Line total"];
-  const rows = lot.lines.map((l, i) => [l.id, l.lineNumber, l.manufacturer, l.model, l.description, [l.cosmeticGrade, l.functionalGrade].filter(Boolean).join(" / "), l.quantity, "", { f: `G${i + 4}*H${i + 4}` }]);
-  return [[`${lot.lotNumber}: ${lot.title}. Enter a unit price per line you want; leave the others empty.`], [], header, ...rows];
+function bidSheetRows(lot, currency) {
+  const specKeys = specKeysOf(lot.lines);
+  const header = ["Line ID (do not edit)", "Line", "Manufacturer", "Model", "Description", ...specKeys.map(specLabel), "Grade", "Quantity", `Unit price (${currency})`, "Line total"];
+  const qty = XLSX2.utils.encode_col(5 + specKeys.length + 1);
+  const price = XLSX2.utils.encode_col(5 + specKeys.length + 2);
+  const rows = lot.lines.map((l, i) => [l.id, l.lineNumber, l.manufacturer, l.model, l.description, ...specKeys.map((k) => l.specs?.[k] ?? ""), [l.cosmeticGrade, l.functionalGrade].filter(Boolean).join(" / "), l.quantity, "", { t: "n", f: `${qty}${i + 4}*${price}${i + 4}` }]);
+  return { rows: [[`${lot.lotNumber}: ${lot.title}. Enter a unit price per line you want; leave the others empty.`], [], header, ...rows], specCount: specKeys.length };
 }
 async function downloadBidSheet(context, args) {
   const { lot } = await lotForBuyerDownload(context, args.lotNumber);
   if (lot.bidBasis !== "per_line") fail("This lot is bid as a whole; enter one amount.");
-  const rows = bidSheetRows(lot);
+  const settings = await getSettings(context.prisma);
+  const { rows, specCount } = bidSheetRows(lot, settings.currencyCode || "USD");
   const ws = XLSX2.utils.aoa_to_sheet(rows);
-  ws["!cols"] = [{ wch: 28 }, { wch: 6 }, { wch: 14 }, { wch: 18 }, { wch: 40 }, { wch: 12 }, { wch: 9 }, { wch: 16 }, { wch: 12 }];
+  ws["!cols"] = [{ wch: 28 }, { wch: 6 }, { wch: 14 }, { wch: 18 }, { wch: 40 }, ...Array.from({ length: specCount }, () => ({ wch: 14 })), { wch: 12 }, { wch: 9 }, { wch: 16 }, { wch: 12 }];
   const wb = XLSX2.utils.book_new();
   XLSX2.utils.book_append_sheet(wb, ws, "Bid sheet");
   return asDownload(`${lot.lotNumber}-bid-sheet.xlsx`, XLSX_MIME, Buffer.from(XLSX2.write(wb, { type: "buffer", bookType: "xlsx" })));
@@ -6591,7 +6724,7 @@ async function applyTimeline(prisma, timeline, until = Date.now()) {
 }
 
 // features/keystone/domain/starterRecords.ts
-var doc = (text8) => [{ type: "paragraph", children: [{ text: text8 }] }];
+var doc = (text9) => [{ type: "paragraph", children: [{ text: text9 }] }];
 var slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
 var DAY = 864e5;
 var CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
@@ -6986,6 +7119,9 @@ async function seedStarterRecords(context, options2) {
     { category: "Solid state drives", manufacturer: "Samsung", model: "PM883 1.92TB", description: "Samsung PM883 1.92 TB SATA SSD, health 90%+", quantity: 220, cosmeticGrade: "Grade A", functionalGrade: "Fully working" },
     { category: "Solid state drives", manufacturer: "Intel", model: "D3-S4510 960GB", description: "Intel D3-S4510 960 GB SATA SSD, health 90%+", quantity: 180, cosmeticGrade: "Grade A", functionalGrade: "Fully working" }
   ]);
+  const forLot7 = await prisma.asset.findMany({ where: { jobId: job1, status: "ready_for_sale", lotLineId: null }, select: { id: true }, orderBy: { assetNumber: "asc" } });
+  const lot7Draft = await createLotFromAssets(owner, { assetIds: forLot7.map((a) => a.id), title: `Dell P2419H 24" monitors and Apple iPhone 11 phones, ${forLot7.length} units, wiped`, saleEventId: event.id, facilityId: facility?.id ?? null, format: "sealed_bid", bidBasis: "lot_total" });
+  await prisma.lot.update({ where: { id: lot7Draft.id }, data: { slug: slugify(lot7Draft.title), awardMode: "manual", closesAt: closeAt(2, 18), palletCount: 1, conditionSummary: "Monitors tested at 1080p, stands included. Phones unlocked, crypto-erased, iCloud removed; batteries 80%+.", description: doc("Small mixed lot from a healthcare refresh, audited serial by serial.") } });
   await phase([4, 9], [4, 9, 5]);
   const published = await publishSaleEvent(owner, { saleEventId: event.id, announce: true });
   if (published.problems?.length) fail(`Some starter lots could not be published: ${published.problems.join("; ")}`);
@@ -6994,10 +7130,12 @@ async function seedStarterRecords(context, options2) {
   const asBluewater = await sessionFor(buyerUsers.bluewater.userId);
   const key = () => `starter-${(0, import_node_crypto6.randomBytes)(8).toString("hex")}`;
   const bid = (who, lot, args) => placeBid(who, { lotNumber: lot, idempotencyKey: key(), ...args });
-  const [n1, n2, n3, n5, n6] = await Promise.all([lot1Draft.id, lot2.id, lot3.id, lot5.id, lot6.id].map(lotNumber));
+  const [n1, n2, n3, n5, n6, n7] = await Promise.all([lot1Draft.id, lot2.id, lot3.id, lot5.id, lot6.id, lot7Draft.id].map(lotNumber));
   await phase([4, 13], [3, 16]);
   const win6 = await bid(asBluewater, n6, { amountMinor: 148e4 });
   await bid(asNorthgate, n6, { amountMinor: 139e4 });
+  const win7 = await bid(asNorthgate, n7, { amountMinor: 185e3 });
+  await bid(asBluewater, n7, { amountMinor: 172500 });
   await bid(asNorthgate, n5, { amountMinor: 96e4 });
   await phase([2, 9], [1, 16]);
   await bid(asBluewater, n5, { amountMinor: 102e4 });
@@ -7009,7 +7147,7 @@ async function seedStarterRecords(context, options2) {
   await bid(asNorthgate, n3, { amountMinor: 15e5 });
   await bid(asBluewater, n3, { amountMinor: 155e4 });
   await bid(asNorthgate, n3, { amountMinor: 1625e3 });
-  for (const [id, day] of [[lot6.id, 2], [lot5.id, 0]]) {
+  for (const [id, day] of [[lot6.id, 2], [lot7Draft.id, 2], [lot5.id, 0]]) {
     const closedOn = story.at(day, 13);
     await prisma.lot.update({ where: { id }, data: { closesAt: closedOn, originalClosesAt: closedOn } });
     await phase([day, 13], [day, 13, 1]);
@@ -7018,19 +7156,31 @@ async function seedStarterRecords(context, options2) {
   await phase([2, 15], [2, 15, 5]);
   const [award6] = await awardLot(owner, { lotId: lot6.id, bidId: win6.bidId });
   const invoice6 = await prisma.invoice.findUnique({ where: { invoiceNumber: award6.invoiceNumber } });
+  const [award7] = await awardLot(owner, { lotId: lot7Draft.id, bidId: win7.bidId });
+  const invoice7 = await prisma.invoice.findUnique({ where: { invoiceNumber: award7.invoiceNumber } });
   await phase([1, 11], [1, 11, 5]);
   await recordOfflinePayment(owner, { invoiceId: invoice6.id, method: "wire", amountMinor: invoice6.totalMinor, reference: `FW ${(0, import_node_crypto6.randomBytes)(4).toString("hex").toUpperCase()} BLUEWATER IT ASSET`, paidOn: story.day(1) });
   await phase([1, 11, 5], [1, 11, 10]);
+  await recordOfflinePayment(owner, { invoiceId: invoice7.id, method: "ach", amountMinor: invoice7.totalMinor, reference: `ACH ${(0, import_node_crypto6.randomBytes)(3).toString("hex").toUpperCase()} NORTHGATE REFURB`, paidOn: story.day(1) });
+  await phase([1, 14], [1, 14, 30]);
+  const settlement1 = await buildSettlement(owner, { jobId: job1 });
+  await submitSettlementForReview(owner, { settlementId: settlement1.id });
+  await phase([1, 15, 30], [1, 15, 35]);
+  const published1 = await publishSettlement(owner, { settlementId: settlement1.id });
+  await phase([1, 15, 35], [1, 15, 40]);
   await applyTimeline(prisma, timeline);
-  const order6 = await prisma.order.findUnique({ where: { orderNumber: award6.orderNumber } });
-  const awarded = await prisma.award.findUnique({ where: { id: award6.awardId } });
-  const inv6 = await prisma.invoice.findUnique({ where: { id: invoice6.id } });
-  const dueAt = addBusinessDays(new Date(awarded.awardedAt), settings.paymentDueBusinessDays, tz);
-  await prisma.invoice.update({ where: { id: inv6.id }, data: { dueAt, updatedAt: inv6.updatedAt } });
-  await prisma.order.update({ where: { id: order6.id }, data: { updatedAt: order6.updatedAt, paymentDueAt: dueAt, ...order6.readyAt ? { removalDueAt: addBusinessDays(new Date(order6.readyAt), settings.removalBusinessDays, tz) } : {} } });
-  for (const n of await prisma.notification.findMany({ where: { type: "lot_won", link: { endsWith: award6.invoiceNumber } } })) {
-    await prisma.notification.update({ where: { id: n.id }, data: { body: n.body.replace(/is due .*\.$/, `is due ${dueAt.toDateString()}.`) } });
+  for (const award of [award6, award7]) {
+    const order = await prisma.order.findUnique({ where: { orderNumber: award.orderNumber } });
+    const awarded = await prisma.award.findUnique({ where: { id: award.awardId } });
+    const inv = await prisma.invoice.findUnique({ where: { invoiceNumber: award.invoiceNumber } });
+    const dueAt = addBusinessDays(new Date(awarded.awardedAt), settings.paymentDueBusinessDays, tz);
+    await prisma.invoice.update({ where: { id: inv.id }, data: { dueAt, updatedAt: inv.updatedAt } });
+    await prisma.order.update({ where: { id: order.id }, data: { updatedAt: order.updatedAt, paymentDueAt: dueAt, ...order.readyAt ? { removalDueAt: addBusinessDays(new Date(order.readyAt), settings.removalBusinessDays, tz) } : {} } });
+    for (const n of await prisma.notification.findMany({ where: { type: "lot_won", link: { endsWith: award.invoiceNumber } } })) {
+      await prisma.notification.update({ where: { id: n.id }, data: { body: n.body.replace(/is due .*\.$/, `is due ${dueAt.toDateString()}.`) } });
+    }
   }
+  await prisma.$transaction((tx) => rerenderSettlement(tx, settlement1.id), { timeout: 12e4 });
   for (const c of [cert1, cert2]) {
     const before = await prisma.certificate.findUnique({ where: { id: c.id }, select: { issuedAt: true, updatedAt: true } });
     await prisma.$transaction((tx) => rerenderCertificate(tx, c.id), { timeout: 12e4 });
@@ -7040,6 +7190,9 @@ async function seedStarterRecords(context, options2) {
   const lotRows = await prisma.lot.findMany({ where: { saleEventId: event.id }, select: { lotNumber: true, title: true, status: true, format: true, bidBasis: true, bidCount: true }, orderBy: { lotNumber: "asc" } });
   records.saleEvent = { title: event.title, lots: lotRows };
   records.paidOrder = { orderNumber: award6.orderNumber, invoiceNumber: award6.invoiceNumber, buyer: "Bluewater IT Asset Trading Inc." };
+  const finalJobs = await prisma.job.findMany({ where: { id: { in: [job1, job2, job3, job4] } }, select: { id: true, jobNumber: true, status: true } });
+  records.jobs = [job1, job2, job3, job4].map((id) => finalJobs.find((j) => j.id === id)).map((j) => ({ jobNumber: j.jobNumber, status: j.status }));
+  records.settlement = { settlementNumber: published1.settlementNumber, jobNumber: records.jobs[0].jobNumber, status: published1.status, netMinor: published1.netMinor, soldOn: { lotNumber: n7, orderNumber: award7.orderNumber, invoiceNumber: award7.invoiceNumber, buyer: "Northgate Refurbishing LLC" } };
   return { password: password2, logins, records };
 }
 
@@ -7103,8 +7256,8 @@ var ACCEPTED = [
   { name: "Cables and cords", category: "Cables and wire", feeType: "free", feeMinor: 0, notes: "" },
   { name: "Household appliances", category: null, feeType: "free", feeMinor: 0, notes: "Not accepted: we take electronics only.", accepted: false }
 ];
-var para = (text8) => ({ type: "paragraph", children: [{ text: text8 }] });
-var heading = (text8) => ({ type: "heading", level: 3, children: [{ text: text8 }] });
+var para = (text9) => ({ type: "paragraph", children: [{ text: text9 }] });
+var heading = (text9) => ({ type: "heading", level: 3, children: [{ text: text9 }] });
 var WHOLESALE_TERMS = [
   heading("Wholesale terms of sale"),
   para("All lots are sold as described in the manifest and the grade guide. Quantities and grades are counted and graded in good faith; a variance claim must be opened within the claim window shown on the invoice."),
@@ -7185,7 +7338,8 @@ async function runElectronicsRecyclingOnboarding(context, input) {
   const businessName = str(input.businessName, 200);
   if (!businessName) fail("Enter the business name.");
   const f = input.facility ?? {};
-  if (!str(f.addressLine1) || !str(f.city) || !str(f.postalCode)) fail("Enter the facility address.");
+  const hasFacility = await context.prisma.facility.count() > 0;
+  if (!hasFacility && (!str(f.addressLine1) || !str(f.city) || !str(f.postalCode))) fail("Enter the facility address.");
   const counts = {};
   const startedAt = /* @__PURE__ */ new Date();
   await context.prisma.$transaction(async (tx) => {
@@ -7203,6 +7357,8 @@ async function runElectronicsRecyclingOnboarding(context, input) {
       data: {
         businessName,
         legalName: str(input.legalName, 200) || businessName,
+        // Links in email and PDFs: what staff typed, else what is saved, else the address onboarding was run from.
+        storefrontUrl: cleanSiteUrl(input.storefrontUrl) || cleanSiteUrl(settings2.storefrontUrl) || requestOrigin(context),
         supportEmail: str(input.supportEmail, 200) || settings2.supportEmail,
         supportPhone: str(input.supportPhone, 40) || settings2.supportPhone,
         timezone: str(input.timezone, 60) || settings2.timezone || "America/Chicago",
@@ -7358,6 +7514,7 @@ var OPERATIONS = {
   uploadManifest: m(SELL, (c, i) => uploadManifest(c, i)),
   mapManifest: m(SELL, (c, i) => mapManifest(c, i)),
   validateManifest: m(SELL, (c, i) => validateManifest(c, i)),
+  editManifestRow: m(SELL, (c, i) => editManifestRow(c, i)),
   commitManifest: m(SELL, (c, i) => commitManifest(c, i)),
   discardManifest: m(SELL, (c, i) => discardManifest(c, i)),
   staffLotManifest: m(["canManageLots", "canAwardLots", "canViewReports"], (c, i) => staffLotManifest(c, i)),
@@ -7540,7 +7697,11 @@ async function sendPasswordResetEmail({ token, identity, context }) {
   }
   const user = await prisma.user.findUnique({ where: { email: identity }, select: { kind: true, name: true, email: true } });
   if (!user) return;
-  const base = process.env.SMTP_STORE_LINK || settings.storefrontUrl || "";
+  const base = await siteBase(prisma);
+  if (!base) {
+    console.warn("[email] Password reset not sent: set the public site address in Settings.");
+    return;
+  }
   const url = passwordResetUrl(base, user.kind, token, user.email);
   const businessName = settings.businessName || "Account";
   const transport = (0, import_nodemailer2.createTransport)({ host: smtp.host, port: smtp.port, secure: smtp.port === 465, auth: smtp.user ? { user: smtp.user, pass: smtp.pass } : void 0 });
@@ -7648,7 +7809,7 @@ var { withAuth } = (0, import_auth.createAuth)({
   sessionData: SESSION_DATA
 });
 var keystone_default = withAuth(
-  (0, import_core28.config)({
+  (0, import_core29.config)({
     db: {
       provider: "postgresql",
       url: databaseURL,

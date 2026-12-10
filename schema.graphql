@@ -8923,6 +8923,7 @@ type Mutation {
   uploadManifest(input: JSON): CommandResult!
   mapManifest(input: JSON): CommandResult!
   validateManifest(input: JSON): CommandResult!
+  editManifestRow(input: JSON): CommandResult!
   commitManifest(input: JSON): CommandResult!
   discardManifest(input: JSON): CommandResult!
   staffLotManifest(input: JSON): CommandResult!
