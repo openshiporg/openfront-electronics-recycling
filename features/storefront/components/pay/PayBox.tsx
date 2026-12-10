@@ -106,7 +106,7 @@ export function PayBox({ invoiceNumber, options, currency, base, openSession }: 
       {msg ? <div className={`ar-notice ${msg.ok ? 'ar-notice-ok' : 'ar-notice-err'}`} role={msg.ok ? 'status' : 'alert'} style={{ marginTop: 14 }}><p className="ar-small">{msg.text}</p></div> : null}
 
       <div style={{ marginTop: 16 }}>
-        {method === 'card' && options.card ? (
+        {msg?.ok && method === 'card' ? null : method === 'card' && options.card ? (
           session && stripePromise ? (
             <Elements stripe={stripePromise} options={{ clientSecret: session.clientSecret, appearance: APPEARANCE }}>
               <CardForm invoiceNumber={invoiceNumber} session={session} base={base} onDone={(text, ok) => { setMsg({ ok, text }); if (ok) { setSession(null); router.refresh() } }} />

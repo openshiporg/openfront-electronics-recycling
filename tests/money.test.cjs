@@ -126,6 +126,28 @@ test('no Stripe keys at all: the invoice offers bank transfer, says card is not 
   }
 })
 
+test('open card payment: the amount left and the fee quoted stay for the goods, with no fee on the fee', { skip }, async () => {
+  const a = await f.buyer(ctx.prisma)
+  const { invoice } = await awarded([a], [250_000])
+  const settings = await f.settings(ctx.prisma)
+  const before = await money.paymentOptions(ctx.prisma, invoice)
+  assert.equal(before.balanceMinor, invoice.totalMinor)
+  // What starting a card payment writes: an open session and its fee as an invoice line.
+  const fee = before.cardFeeMinor || 7_500
+  const session = await ctx.prisma.paymentSession.create({ data: { invoiceId: invoice.id, method: 'card', openKey: `${invoice.id}:card`, idempotencyKeyHash: f.key(), status: 'pending', amountMinor: invoice.totalMinor + fee, feeMinor: fee, currencyCode: invoice.currencyCode } })
+  await ctx.prisma.invoiceLine.create({ data: { invoiceId: invoice.id, kind: 'card_fee', description: 'Card processing fee', quantity: 1, unitPriceMinor: fee, totalMinor: fee, paymentSessionId: session.id } })
+  await ctx.prisma.$transaction((tx) => money.recalculateInvoice(tx, invoice.id))
+  const withFee = await ctx.prisma.invoice.findUnique({ where: { id: invoice.id } })
+  assert.equal(withFee.totalMinor, invoice.totalMinor + fee, 'the invoice total carries the fee while the card payment is open')
+  const during = await money.paymentOptions(ctx.prisma, withFee)
+  assert.equal(during.balanceMinor, before.balanceMinor)
+  assert.equal(during.cardFeeMinor, before.cardFeeMinor)
+  assert.equal(settings.cardFeeBps, during.cardFeeBps)
+  // Once the session is no longer open its line counts as owed like any other line.
+  await ctx.prisma.paymentSession.update({ where: { id: session.id }, data: { status: 'captured', openKey: null } })
+  assert.equal((await money.paymentOptions(ctx.prisma, withFee)).balanceMinor, invoice.totalMinor + fee)
+})
+
 test('refund cap and idempotency: one key refunds once; never more than was received', { skip }, async () => {
   const a = await f.buyer(ctx.prisma)
   const { invoice } = await awarded([a], [200_000])

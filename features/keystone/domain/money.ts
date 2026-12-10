@@ -78,7 +78,10 @@ async function cardProvider(tx: Tx) {
 
 export async function paymentOptions(db: Tx, invoice: any) {
   const settings = await getSettings(db)
-  const balance = Math.max(0, (invoice.totalMinor ?? 0) - (invoice.paidMinor ?? 0))
+  // While a card payment is open its fee is already a line on the invoice. Take it out here, so the
+  // amount left and the fee quoted are for the goods, never a fee charged on the fee.
+  const openFee = await db.invoiceLine.aggregate({ where: { invoiceId: invoice.id, kind: 'card_fee', paymentSession: { status: { in: OPEN_SESSION } } }, _sum: { totalMinor: true } })
+  const balance = Math.max(0, (invoice.totalMinor ?? 0) - (invoice.paidMinor ?? 0) - (openFee._sum.totalMinor ?? 0))
   const card = await cardProvider(db)
   const cardAllowed = Boolean(card) && (settings.cardMaxAmountMinor == null || balance <= settings.cardMaxAmountMinor)
   return {
