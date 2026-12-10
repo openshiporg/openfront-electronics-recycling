@@ -1,6 +1,6 @@
 import { audit, dbNow, fail, inTransaction, lockRow, nextNumber, requireBuyer, str, type Ctx, type Tx } from '../lib/core'
 import { restockingFee, strikeOutcome } from '../lib/rules/money'
-import { addBusinessDays, dockSlots, zonedInstant } from '../lib/rules/time'
+import { addBusinessDays, dayText, dockSlots, momentText, zonedInstant } from '../lib/rules/time'
 import { afterCommit, companyUsers, getSettings, moneyText, notify, staffWith, storeUpload, type FileInput } from '../lib/services'
 import { suspendCompany } from './buyers'
 import { maybeCompleteLot } from './lots'
@@ -92,6 +92,8 @@ export async function releaseOrder(context: Ctx, args: { orderId: string; driver
     await lockRow(tx, 'Order', args.orderId) || fail('Order not found.')
     const order = await tx.order.findUnique({ where: { id: args.orderId }, include: { lines: true } })
     if (order.status !== 'ready_for_release') fail('Mark the order ready before releasing it.')
+    // Goods never leave without proof of who took them: the driver signs, or the carrier's bill of lading is recorded.
+    if (!args.signature?.base64 && !str(args.billOfLading, 120)) fail('Take the driver’s signature, or enter the bill of lading number.')
     const settings = await getSettings(tx)
     const now = await dbNow(tx)
     const sig = await storeUpload(tx, args.signature, { purpose: 'driver_signature', ownerBuyerCompanyId: order.companyId, uploadedById: context.session!.itemId })
@@ -118,7 +120,7 @@ export async function defaultOrder(context: Ctx, args: { orderId: string; reason
     const settings = await getSettings(tx)
     const now = await dbNow(tx)
     const graceEnds = addBusinessDays(new Date(order.paymentDueAt), settings.paymentGraceBusinessDays, settings.timezone)
-    if (graceEnds > now) fail(`The grace period runs until ${graceEnds.toDateString()}.`)
+    if (graceEnds > now) fail(`The grace period runs until ${dayText(graceEnds, settings.timezone)}.`)
     const invoice = order.invoice
     if (invoice) {
       await lockRow(tx, 'Invoice', invoice.id)
@@ -248,7 +250,7 @@ export async function bookDockAppointment(context: Ctx, args: { facilityId: stri
     }
     if (args.orderId) {
       const order = await tx.order.findUnique({ where: { id: args.orderId } })
-      await notify(tx, { userIds: await companyUsers(tx, order.companyId), type: 'dock_booked', title: `Pickup booked for ${order.orderNumber}`, body: `Your pickup is booked at ${facility.name} on ${slotStart.toUTCString()}. ${facility.pickupInstructions || ''}`.trim(), link: `/buyer/orders/${order.orderNumber}` })
+      await notify(tx, { userIds: await companyUsers(tx, order.companyId), type: 'dock_booked', title: `Pickup booked for ${order.orderNumber}`, body: `Your pickup is booked at ${facility.name} on ${momentText(slotStart, settings.timezone)}. ${facility.pickupInstructions || ''}`.trim(), link: `/buyer/orders/${order.orderNumber}` })
     }
     await audit(tx, { actorId: context.session!.itemId, action: args.appointmentId ? 'dock.moved' : 'dock.booked', entityType: 'DockAppointment', entityId: appt.id, after: { startsAt: slotStart } })
     return appt

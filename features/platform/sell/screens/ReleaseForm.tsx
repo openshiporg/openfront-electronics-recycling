@@ -24,10 +24,10 @@ export function ReleaseForm({ orderId, driverName, billOfLading }: { orderId: st
   return (
     <div className="grid max-w-lg gap-3">
       <label className="grid gap-1 text-sm">Driver name<Input value={driver} onChange={(e) => setDriver(e.target.value)} required /></label>
-      <label className="grid gap-1 text-sm">Bill of lading<Input value={bol} onChange={(e) => setBol(e.target.value)} placeholder="Optional for a buyer's own truck" /></label>
+      <label className="grid gap-1 text-sm">Bill of lading<Input value={bol} onChange={(e) => setBol(e.target.value)} placeholder="Needed when the driver does not sign" /></label>
       <SignaturePad label="Driver signature" onChange={setSignature} />
       {error ? <Notice tone="alert">{error}</Notice> : null}
-      <Track><Pill variant="primary" disabled={pending || !driver.trim()} onClick={release}>{pending ? 'Releasing…' : 'Release the goods'}</Pill></Track>
+      <Track><Pill variant="primary" disabled={pending || !driver.trim() || (!signature && !bol.trim())} onClick={release}>{pending ? 'Releasing…' : 'Release the goods'}</Pill></Track>
     </div>
   )
 }
