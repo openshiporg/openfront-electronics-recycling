@@ -148,6 +148,28 @@ test('open card payment: the amount left and the fee quoted stay for the goods, 
   assert.equal((await money.paymentOptions(ctx.prisma, withFee)).balanceMinor, invoice.totalMinor + fee)
 })
 
+test('release: a paid order is marked ready and handed over; the driver signature is kept as a file', { skip }, async () => {
+  const a = await f.buyer(ctx.prisma)
+  const { invoice, order } = await awarded([a], [180_000])
+  await assert.rejects(orders.markOrderReady(staffCtx, { orderId: order.id }), /not paid yet/)
+  await money.recordOfflinePayment(staffCtx, { invoiceId: invoice.id, method: 'wire', amountMinor: invoice.totalMinor, reference: 'FW 77', paidOn: '2026-12-09' })
+  await assert.rejects(orders.releaseOrder(staffCtx, { orderId: order.id, driverName: 'Tomasz Nowak' }), /Mark the order ready/)
+  await orders.markOrderReady(staffCtx, { orderId: order.id, palletCount: 4, weight: 1800 })
+  await assert.rejects(orders.releaseOrder(staffCtx, { orderId: order.id, driverName: 'Tomasz Nowak' }), /signature, or enter the bill of lading/)
+  // A 1x1 PNG stands in for what the signature pad sends.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+  await orders.releaseOrder(staffCtx, { orderId: order.id, driverName: 'Tomasz Nowak', billOfLading: 'BOL-4471', signature: { filename: 'signature.png', mimeType: 'image/png', base64: png } })
+  const released = await ctx.prisma.order.findUnique({ where: { id: order.id } })
+  assert.equal(released.status, 'released')
+  assert.equal(released.driverName, 'Tomasz Nowak')
+  assert.ok(released.driverSignatureId, 'the signature is linked to the order')
+  const file = await ctx.prisma.storedFile.findUnique({ where: { id: released.driverSignatureId } })
+  assert.equal(file.purpose, 'driver_signature')
+  assert.equal(file.mimeType, 'image/png')
+  assert.equal(file.data, png)
+  await assert.rejects(orders.releaseOrder(staffCtx, { orderId: order.id, driverName: 'Tomasz Nowak' }), /Mark the order ready/)
+})
+
 test('refund cap and idempotency: one key refunds once; never more than was received', { skip }, async () => {
   const a = await f.buyer(ctx.prisma)
   const { invoice } = await awarded([a], [200_000])

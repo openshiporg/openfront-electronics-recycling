@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { audit, dbNow, fail, inTransaction, lockRow, nextNumber, str, type Ctx, type Tx } from '../lib/core'
 import { cardFee, invoiceStatusFor, invoiceTotals, refundProblem } from '../lib/rules/money'
-import { addBusinessDays } from '../lib/rules/time'
+import { addBusinessDays, localDate } from '../lib/rules/time'
 import { afterCommit, companyUsers, getSettings, moneyText, notify, organizationUsers, staffWith } from '../lib/services'
 import * as stripe from '../../integrations/payment/stripe'
 
@@ -80,8 +80,12 @@ export async function paymentOptions(db: Tx, invoice: any) {
   const settings = await getSettings(db)
   // While a card payment is open its fee is already a line on the invoice. Take it out here, so the
   // amount left and the fee quoted are for the goods, never a fee charged on the fee.
-  const openFee = await db.invoiceLine.aggregate({ where: { invoiceId: invoice.id, kind: 'card_fee', paymentSession: { status: { in: OPEN_SESSION } } }, _sum: { totalMinor: true } })
-  const balance = Math.max(0, (invoice.totalMinor ?? 0) - (invoice.paidMinor ?? 0) - (openFee._sum.totalMinor ?? 0))
+  // The line holds the session's id as text (there is no relation), so the open sessions are read first.
+  const openSessions = await db.paymentSession.findMany({ where: { invoiceId: invoice.id, status: { in: OPEN_SESSION } }, select: { id: true } })
+  const openFee = openSessions.length
+    ? (await db.invoiceLine.aggregate({ where: { invoiceId: invoice.id, kind: 'card_fee', paymentSessionId: { in: openSessions.map((s: { id: string }) => s.id) } }, _sum: { totalMinor: true } }))._sum.totalMinor ?? 0
+    : 0
+  const balance = Math.max(0, (invoice.totalMinor ?? 0) - (invoice.paidMinor ?? 0) - openFee)
   const card = await cardProvider(db)
   const cardAllowed = Boolean(card) && (settings.cardMaxAmountMinor == null || balance <= settings.cardMaxAmountMinor)
   return {
@@ -240,7 +244,7 @@ export async function applyIntentResult(context: Pick<Ctx, 'prisma'> & Partial<C
     if (result.status === 'captured') {
       const amount = result.amountReceived ?? current.amountMinor
       await tx.payment.create({
-        data: { invoiceId: current.invoiceId, sessionId: current.id, method: 'card', amountMinor: amount, status: 'captured', providerReference: current.providerPaymentId, paidOn: new Date().toISOString().slice(0, 10), confirmedAt: new Date() },
+        data: { invoiceId: current.invoiceId, sessionId: current.id, method: 'card', amountMinor: amount, status: 'captured', providerReference: current.providerPaymentId, paidOn: localDate(new Date(), (await getSettings(tx)).timezone), confirmedAt: new Date() },
       })
       const updated = await tx.paymentSession.update({ where: { id: current.id }, data: { status: 'captured', capturedAt: new Date(), openKey: null } })
       await addPaid(tx, current.invoiceId, amount)
