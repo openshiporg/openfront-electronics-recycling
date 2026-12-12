@@ -9,6 +9,16 @@ One business runs one copy of the app, with as many facilities as it has.
 
 The app keeps records. It does not certify anyone and does not make a business compliant with R2, e-Stewards, NAID or any other standard. Certificates it produces state what the recycler recorded.
 
+## Demo
+
+| | |
+|---|---|
+| **Product** | [Openfront Electronics Recycling](https://openship.org/products/openfront-electronics-recycling) |
+| **Storefront** | [electronics-recycling.openship.org](https://electronics-recycling.openship.org) |
+| **Dashboard** | [electronics-recycling.openship.org/dashboard](https://electronics-recycling.openship.org/dashboard) |
+| **User** | `electronics-recycling@openship.org` |
+| **Password** | `6uwMymJgty2VGK_tmbyEUxrzbYeAsIBgqMU` |
+
 ## Who uses it
 
 | Who | Where | What they do |
