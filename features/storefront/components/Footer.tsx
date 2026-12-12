@@ -12,11 +12,18 @@ export function Footer({ store, signedIn }: { store: StoreSettings | null; signe
       <div className="ar-wrap">
         <div className="ar-foot-row">
           <Link href="/" className="ar-logo" aria-label={`${name} home`}>
-            <LogoMark />
-            <span className="ar-logo-text">
-              <span className="ar-logo-name">{name}</span>
-              <span className="ar-logo-sub">Electronics recycling</span>
-            </span>
+            {store?.logoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img className="ar-logo-img" src={store.logoUrl} alt={name} />
+            ) : (
+              <>
+                <LogoMark />
+                <span className="ar-logo-text">
+                  <span className="ar-logo-name">{name}</span>
+                  <span className="ar-logo-sub">Electronics recycling</span>
+                </span>
+              </>
+            )}
           </Link>
           <nav className="ar-foot-links" aria-label="Footer">
             <Link href="/lots">Lots</Link>
