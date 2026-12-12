@@ -29,6 +29,8 @@ const q = (access: Access, run: Op['run']): Op => ({ kind: 'query', access, run 
 const m = (access: Access, run: Op['run']): Op => ({ kind: 'mutation', access, run })
 
 const SELL: RolePermission[] = ['canManageLots']
+// Manifest steps: sellers for lot manifests, auditors for asset imports; the domain checks which (sheets.ts).
+const IMPORT: RolePermission[] = ['canManageLots', 'canAuditAssets']
 const AWARD: RolePermission[] = ['canAwardLots']
 const BUYERS: RolePermission[] = ['canManageBuyers']
 const PAY: RolePermission[] = ['canManagePayments']
@@ -98,11 +100,11 @@ export const OPERATIONS: Record<string, Op> = {
   suspendBuyer: m(BUYERS, (c, i) => buyers.suspendBuyer(c, i)),
   reinstateBuyer: m(BUYERS, (c, i) => buyers.reinstateBuyer(c, i)),
   uploadManifest: m(SELL, (c, i) => sheets.uploadManifest(c, i)),
-  mapManifest: m(SELL, (c, i) => sheets.mapManifest(c, i)),
-  validateManifest: m(SELL, (c, i) => sheets.validateManifest(c, i)),
-  editManifestRow: m(SELL, (c, i) => sheets.editManifestRow(c, i)),
-  commitManifest: m(SELL, (c, i) => sheets.commitManifest(c, i)),
-  discardManifest: m(SELL, (c, i) => sheets.discardManifest(c, i)),
+  mapManifest: m(IMPORT, (c, i) => sheets.mapManifest(c, i)),
+  validateManifest: m(IMPORT, (c, i) => sheets.validateManifest(c, i)),
+  editManifestRow: m(IMPORT, (c, i) => sheets.editManifestRow(c, i)),
+  commitManifest: m(IMPORT, (c, i) => sheets.commitManifest(c, i)),
+  discardManifest: m(IMPORT, (c, i) => sheets.discardManifest(c, i)),
   staffLotManifest: m(['canManageLots', 'canAwardLots', 'canViewReports'], (c, i) => sheets.staffLotManifest(c, i)),
   createLotFromAssets: m(SELL, (c, i) => lots.createLotFromAssets(c, i)),
   removeAssetsFromLot: m(SELL, (c, i) => lots.removeAssetsFromLot(c, i)),

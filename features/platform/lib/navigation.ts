@@ -45,7 +45,7 @@ export const platformNavItems: PlatformNavItem[] = [
 
   { group: 'sell', title: 'Sale events', href: '/platform/sale-events', icon: CalendarDays, description: 'Group lots into a sale and announce it.', anyOf: SELL },
   { group: 'sell', title: 'Lots', href: '/platform/lots', icon: Package, description: 'Lots by status: manifest, bids, award.', anyOf: SELL },
-  { group: 'sell', title: 'Manifest imports', href: '/platform/manifest-imports', icon: FileSpreadsheet, description: 'Upload, map and commit a manifest.', anyOf: ['canManageLots'] },
+  { group: 'sell', title: 'Manifest imports', href: '/platform/manifest-imports', icon: FileSpreadsheet, description: 'Upload, map and commit a manifest.', anyOf: ['canManageLots', 'canAuditAssets'] },
   { group: 'sell', title: 'Buyers', href: '/platform/buyers', icon: UserCheck, description: 'Applications queue and buyer directory.', anyOf: ['canManageBuyers'] },
   { group: 'sell', title: 'Orders', href: '/platform/orders', icon: ShoppingCart, description: 'Awaiting payment, paid, ready, released.', anyOf: ['canManageLots', 'canReceive'] },
   { group: 'sell', title: 'Dock calendar', href: '/platform/dock', icon: CalendarClock, description: 'Buyer pickups and drop-offs by slot.', anyOf: ['canManageLots', 'canReceive', 'canDispatch'] },

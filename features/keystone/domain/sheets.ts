@@ -1,4 +1,4 @@
-import { audit, fail, inTransaction, lockRow, nextNumber, requireBuyer, str, type Ctx } from '../lib/core'
+import { audit, canStaff, fail, inTransaction, lockRow, nextNumber, requireBuyer, str, type Ctx } from '../lib/core'
 import { applyManifestMapping, correctManifestRow, detectHeaderRow, type ManifestRow, MANIFEST_FIELDS, parseMoneyCell, proposeMapping, specKeysOf, specLabel, STORED_ROW_CAP } from '../lib/rules/sheets'
 import { asDownload, decodeUpload, getSettings, readFileBytes, storeFile, type FileInput } from '../lib/services'
 import * as XLSX from 'xlsx'
@@ -8,9 +8,15 @@ import { placeBidCore } from './lots'
 // Manifest import (S6), lot manifest download (U4), bid sheets (U6).
 // uploaded -> mapped -> validated -> committed | discarded. Nothing touches a lot until committed.
 
-async function importById(db: any, id: string) {
-  const row = await db.manifestImport.findUnique({ where: { id: str(id, 60) } })
+/** Lot manifests need the sell role; asset imports onto a job need the audit role (the technician who loads them). */
+function requireImportRole(context: Ctx, row: { purpose: string }) {
+  if (!canStaff(context, row.purpose === 'asset_import' ? 'canAuditAssets' : 'canManageLots')) fail('Your role does not allow this.')
+}
+
+async function importById(context: Ctx, id: string) {
+  const row = await context.prisma.manifestImport.findUnique({ where: { id: str(id, 60) } })
   if (!row) fail('Import not found.')
+  requireImportRole(context, row)
   return row
 }
 
@@ -35,7 +41,7 @@ export async function uploadManifest(context: Ctx, args: { file: FileInput; purp
 
 /** Change the sheet, header row or column mapping. */
 export async function mapManifest(context: Ctx, args: { importId: string; sheetName?: string | null; headerRow?: number | null; mapping: Record<string, number>; saveAs?: string | null }) {
-  const imp = await importById(context.prisma, args.importId)
+  const imp = await importById(context, args.importId)
   if (['committed', 'discarded'].includes(imp.status)) fail(`This import is ${imp.status}.`)
   const file = await readFileBytes(context.prisma, imp.fileId)
   if (!file) fail('The uploaded file is missing.')
@@ -57,7 +63,7 @@ export async function mapManifest(context: Ctx, args: { importId: string; sheetN
 
 /** Apply the mapping to every row and store each row's result and errors. */
 export async function validateManifest(context: Ctx, args: { importId: string }) {
-  const imp = await importById(context.prisma, args.importId)
+  const imp = await importById(context, args.importId)
   if (!['uploaded', 'mapped', 'validated'].includes(imp.status)) fail(`This import is ${imp.status}.`)
   const file = await readFileBytes(context.prisma, imp.fileId)
   if (!file) fail('The uploaded file is missing.')
@@ -80,6 +86,7 @@ export async function editManifestRow(context: Ctx, args: { importId: string; ro
   return inTransaction(context, async (tx) => {
     await lockRow(tx, 'ManifestImport', str(args.importId, 60)) || fail('Import not found.')
     const imp = await tx.manifestImport.findUnique({ where: { id: str(args.importId, 60) } })
+    requireImportRole(context, imp)
     if (imp.status !== 'validated') fail(imp.status === 'committed' || imp.status === 'discarded' ? `This import is ${imp.status}.` : 'Check the rows first, then correct one.')
     if (!args.line || typeof args.line !== 'object' || Array.isArray(args.line)) fail('Send the corrected fields.')
     const rows = ((imp.rows as any[]) ?? []) as ManifestRow[]
@@ -101,6 +108,7 @@ export async function commitManifest(context: Ctx, args: { importId: string; lot
   return inTransaction(context, async (tx) => {
     await lockRow(tx, 'ManifestImport', args.importId) || fail('Import not found.')
     const imp = await tx.manifestImport.findUnique({ where: { id: args.importId } })
+    requireImportRole(context, imp)
     if (imp.status !== 'validated') fail(imp.status === 'committed' ? 'This import was already committed.' : 'Validate the import first.')
     const rows = (imp.rows as any[]) ?? []
     const invalid = rows.filter((r) => !r.valid).length
@@ -153,7 +161,7 @@ export async function commitManifest(context: Ctx, args: { importId: string; lot
 }
 
 export async function discardManifest(context: Ctx, args: { importId: string }) {
-  const imp = await importById(context.prisma, args.importId)
+  const imp = await importById(context, args.importId)
   if (imp.status === 'committed') fail('A committed import cannot be discarded.')
   return context.prisma.manifestImport.update({ where: { id: imp.id }, data: { status: 'discarded' } })
 }
