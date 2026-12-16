@@ -62,7 +62,8 @@ export type FieldSpec = {
   omitEmpty?: boolean
   /** Keystone relationship: a select becomes { connect: { id } }, a multiselect { set: [...] }. */
   relation?: boolean
-  options?: Array<{ value: string; label: string }>
+  dependsOn?: string
+  options?: Array<{ value: string; label: string; parent?: string }>
   required?: boolean
   defaultValue?: string | number | boolean | null | string[]
   hint?: string
@@ -181,8 +182,17 @@ export function Field({ id, label, children, wide = false, hint }: { id: string;
   )
 }
 
+function selectOptions(field: FieldSpec, fields: FieldSpec[], selected: Record<string, string>) {
+  const options = field.options ?? []
+  if (!field.dependsOn) return { key: field.name, options }
+  const parent = fields.find(f => f.name === field.dependsOn)
+  const value = selected[field.dependsOn] ?? parent?.defaultValue ?? (parent?.required ? parent.options?.[0]?.value : '')
+  return { key: field.name + ':' + value, options: options.filter(o => o.parent === value) }
+}
+
 export function Inputs({ fields, prefix }: { fields: FieldSpec[]; prefix: string }) {
   const zone = useContext(ZoneContext)
+  const [selected, setSelected] = useState<Record<string, string>>({})
   const abbr = zoneAbbr(zone)
   const initial = (f: FieldSpec) => initialValue(f, zone)
   return (
@@ -216,12 +226,17 @@ export function Inputs({ fields, prefix }: { fields: FieldSpec[]; prefix: string
           )
         }
         if (f.type === 'textarea' || f.type === 'lines' || f.type === 'json' || f.type === 'document' || f.type === 'list') control = <Textarea id={id} name={f.name} required={f.required} defaultValue={initial(f)} placeholder={f.placeholder} rows={f.type === 'textarea' ? 3 : 5} className={f.type === 'lines' || f.type === 'json' ? 'font-mono text-xs' : undefined} />
-        else if (f.type === 'select') control = (
-          <select id={id} name={f.name} required={f.required} defaultValue={initial(f)} className={selectClass}>
-            {!f.required ? <option value="">—</option> : null}
-            {(f.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        )
+        else if (f.type === 'select') {
+          const { key, options } = selectOptions(f, fields, selected)
+          const parent = fields.some(other => other.dependsOn === f.name)
+          control = (
+            <select key={key} id={id} name={f.name} required={f.required} defaultValue={initial(f)} className={selectClass}
+              onChange={parent ? e => { const value = e.target.value; setSelected(prev => ({ ...prev, [f.name]: value })) } : undefined}>
+              {!f.required ? <option value="">—</option> : null}
+              {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          )
+        }
         else if (f.type === 'file' || f.type === 'files') control = <Input id={id} name={f.name} type="file" multiple={f.type === 'files'} required={f.required} accept={f.accept} />
         else {
           const type = f.type === 'money' || f.type === 'percent' || f.type === 'number' || f.type === 'decimal' ? 'number' : f.type === 'datetime' ? 'datetime-local' : f.type || 'text'
