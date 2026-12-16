@@ -90,6 +90,16 @@ export async function collect(form: FormData, fields: FieldSpec[], forUpdate = f
   const out: Record<string, unknown> = {}
   for (const f of fields) {
     const raw = form.get(f.name)
+    if (f.dependsOn) {
+      const parent = fields.find(p => p.name === f.dependsOn)
+      const value = form.get(f.dependsOn)
+      if (parent?.required && !parent.options?.some(o => o.value === value && value)) {
+        throw new Error(`Choose a ${parent.label.toLowerCase()}.`)
+      }
+      if (raw && !f.options?.some(o => o.value === raw && o.parent === value)) {
+        throw new Error(`Choose ${f.label.toLowerCase()} again.`)
+      }
+    }
     switch (f.type) {
       case 'checkbox': out[f.name] = raw === 'on'; break
       case 'number': out[f.name] = raw === '' || raw === null ? null : Number(raw); break
@@ -182,11 +192,17 @@ export function Field({ id, label, children, wide = false, hint }: { id: string;
   )
 }
 
+function parentDefault(field: FieldSpec) {
+  const requested = String(field.defaultValue ?? '')
+  if (requested) return field.options?.some(o => o.value === requested) ? requested : ''
+  return field.required ? field.options?.[0]?.value ?? '' : ''
+}
+
 function selectOptions(field: FieldSpec, fields: FieldSpec[], selected: Record<string, string>) {
   const options = field.options ?? []
   if (!field.dependsOn) return { key: field.name, options }
   const parent = fields.find(f => f.name === field.dependsOn)
-  const value = selected[field.dependsOn] ?? parent?.defaultValue ?? (parent?.required ? parent.options?.[0]?.value : '')
+  const value = selected[field.dependsOn] ?? (parent ? parentDefault(parent) : '')
   return { key: field.name + ':' + value, options: options.filter(o => o.parent === value) }
 }
 
@@ -229,10 +245,23 @@ export function Inputs({ fields, prefix }: { fields: FieldSpec[]; prefix: string
         else if (f.type === 'select') {
           const { key, options } = selectOptions(f, fields, selected)
           const parent = fields.some(other => other.dependsOn === f.name)
+          const defaultValue = parent ? parentDefault(f) : initial(f)
           control = (
-            <select key={key} id={id} name={f.name} required={f.required} defaultValue={initial(f)} className={selectClass}
+            <select key={key} id={id} name={f.name} required={f.required} defaultValue={defaultValue} className={selectClass}
+              ref={parent ? node => {
+                const form = node?.form
+                if (!node || !form) return
+                // Native reset changes the select after the reset event, without firing change.
+                const sync = () => queueMicrotask(() => {
+                  if (node.form !== form) return
+                  const value = node.value
+                  setSelected(prev => ({ ...prev, [f.name]: value }))
+                })
+                form.addEventListener('reset', sync)
+                return () => form.removeEventListener('reset', sync)
+              } : undefined}
               onChange={parent ? e => { const value = e.target.value; setSelected(prev => ({ ...prev, [f.name]: value })) } : undefined}>
-              {!f.required ? <option value="">—</option> : null}
+              {!f.required || (parent && !defaultValue) ? <option value="">—</option> : null}
               {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           )
