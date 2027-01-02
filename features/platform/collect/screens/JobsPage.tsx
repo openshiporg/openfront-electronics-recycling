@@ -1,7 +1,7 @@
 import { PlatformPage, can, day, label, term } from '../../lib/page'
 import { OpDrawer } from '../../lib/forms'
 import { listQuery } from '../../lib/platformRequest'
-import { Track } from '../../lib/ui'
+import { Notice, Track } from '../../lib/ui'
 import { param, readTabbedList, RowLink, Status, TabbedTable, Td, type SearchParams } from '../../lib/view'
 
 const FIELDS = 'id jobNumber type status contactName contactEmail requestedDates hasDataBearing servicesRequested scheduledDate quoteSentAt createdAt organization { id name } site { name city } siteAddress assetsCount containersCount'
@@ -16,7 +16,8 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
     <PlatformPage route="/platform/jobs" title="Requests and jobs" meta="Pickup requests from the website and by phone, through quote, collection, processing and certificates.">
       {async (staff) => {
         const orgs = await listQuery<any>('query { clientOrganizations(orderBy: [{ name: asc }], take: 300) { id name sites { id name city } } facilities(where: { isActive: { equals: true } }) { id name } }')
-        const create = can(staff, 'canManageJobs', 'canManageClients') && orgs.ok ? (
+        const mayCreate = can(staff, 'canManageJobs', 'canManageClients')
+        const create = mayCreate && orgs.ok ? (
           <OpDrawer op="staffRequestJob" title="New pickup request" description="For a client who phoned or emailed. Add the client under Clients first if they are new." trigger="New request" triggerVariant="primary" fields={[
             { name: 'organizationId', label: 'Client', type: 'select', required: true, options: orgs.data.clientOrganizations.map((o: any) => ({ value: o.id, label: o.name })), defaultValue: forOrg || undefined },
             { name: 'siteId', label: 'Saved site', type: 'select', dependsOn: 'organizationId', options: orgs.data.clientOrganizations.flatMap((o: any) => o.sites.map((s: any) => ({ value: s.id, parent: o.id, label: `${o.name} · ${s.name || s.city}` }))), hint: 'Use a saved pickup site or leave blank and enter the address and access details below.' },
@@ -54,7 +55,9 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
                 <input name="q" defaultValue={q} placeholder="Job number, client or contact" className="h-9 w-64 max-w-full rounded-[6px] border bg-background px-3 text-sm" />
                 <button className="h-9 rounded-[6px] border px-3 text-sm">Search</button>
               </form>
-              <Track>{create}</Track>
+              <Track>{create}{mayCreate && !orgs.ok ? (
+                <Notice tone="alert">Could not load clients and facilities for a new pickup request. Reload this page to try again.</Notice>
+              ) : null}</Track>
             </div>
             <TabbedTable label="Jobs" path="/dashboard/platform/jobs" params={{ status, q }} data={data} empty="Nothing here." head={[{ label: 'Job' }, { label: 'Client' }, { label: 'Status' }, { label: 'Where' }, { label: 'Dates' }, { label: 'Items' }]} row={(j) => (
               <tr key={j.id}>
